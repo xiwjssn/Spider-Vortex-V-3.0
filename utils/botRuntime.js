@@ -9,6 +9,7 @@ const { createHumanWriter } = require('./humanWriter');
 const { isAuthorizedSender } = require('./accessControl');
 const { isSessionAuthError } = require('./sessionErrors');
 const { validateMessengerThreadID, sendMessengerPayload } = require('./messengerSend');
+const { MemberGuard } = require('./memberGuard');
 
 function createBotRuntime({ config, logger }) {
   const cmdsDir = path.join(__dirname, '..', 'cmds');
@@ -59,6 +60,10 @@ function createBotRuntime({ config, logger }) {
       }
     }
   });
+  const memberGuard = new MemberGuard({ dataDir: config.dataDir, logger });
+  try { memberGuard.init(); } catch (error) {
+    logger.warn('MEMBER_GUARD_INIT_FAILED', { error: String(error?.message || error).slice(0, 160) });
+  }
   const seenCommandMessages = new Map();
   // Runtime support used by cmds/vortex.js. This is not a separate repeat command.
   const repeatingJobs = new Map();
@@ -141,6 +146,7 @@ function createBotRuntime({ config, logger }) {
   const runtime = {
     startRepeatingMessage,
     stopRepeatingMessage,
+    memberGuard,
     getState() {
       return {
         bot: config.botName, prefix: config.prefix, status, fcaStatus: status, mqttStatus,
@@ -273,6 +279,7 @@ function createBotRuntime({ config, logger }) {
                   }
                   if (event) {
                     mqttStatus = 'connected';
+                    try { event.__receivedAt = Date.now(); } catch {}
                     runtime.handleEvent(event).catch(x => logger.error('EVENT_HANDLER_FAILED', { error: String(x.message || x).slice(0, 200) }));
                   }
                 });
@@ -341,6 +348,21 @@ function createBotRuntime({ config, logger }) {
       if (!manualDisconnect && !requiresSessionUpdate) reconnectManager?.schedule();
     },
     async handleEvent(event) {
+      // Membership events are handled before the message filter: the guard must
+      // react to a departure, not to a chat message.
+      if (event && event.type === 'event' && event.logMessageType === 'log:unsubscribe') {
+        const leftUid = String(event.logMessageData?.leftParticipantFbId || event.logMessageData?.unsubscribedFbId || '');
+        let selfUid = '';
+        try { selfUid = typeof api?.getCurrentUserID === 'function' ? String(api.getCurrentUserID() || '') : ''; } catch {}
+        memberGuard.handleUnsubscribe({
+          api,
+          threadID: event.threadID,
+          uid: leftUid,
+          selfUid,
+          receivedAt: Number(event.__receivedAt) || Date.now()
+        }).catch(error => logger.warn('MEMBER_GUARD_ERROR', { error: String(error?.message || error).slice(0, 160) }));
+        return;
+      }
       if (!event || !['message', 'message_reply', 'messageCreate'].includes(event.type) || !event.body || !event.threadID) return;
       const body = String(event.body).trim();
       const activeRepeat = repeatingJobs.get(String(event.threadID));

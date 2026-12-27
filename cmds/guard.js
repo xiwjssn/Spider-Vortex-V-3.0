@@ -1,0 +1,125 @@
+'use strict';
+
+const { parseProfileReference, normalizeUid } = require('../utils/memberGuard');
+
+async function resolveUserId(api, reference) {
+  const parsed = parseProfileReference(reference);
+  if (parsed.uid) return { uid: parsed.uid, how: 'id' };
+  if (parsed.username) {
+    if (typeof api?.getUserID !== 'function') {
+      throw new Error('هذا الإصدار لا يدعم تحويل اسم المستخدم — استخدم رابط profile.php?id=... أو الآيدي الرقمي.');
+    }
+    const result = await new Promise((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error('انتهت مهلة تحويل اسم المستخدم')), 12000);
+      try {
+        api.getUserID(parsed.username, (error, value) => {
+          clearTimeout(timer);
+          if (error) reject(error instanceof Error ? error : new Error(String(error)));
+          else resolve(value);
+        });
+      } catch (error) {
+        clearTimeout(timer);
+        reject(error);
+      }
+    });
+    const uid = normalizeUid(result);
+    if (!uid) throw new Error('لم أستطع استخراج آيدي من هذا الاسم.');
+    return { uid, how: 'username' };
+  }
+  const reasons = {
+    empty: 'لم تُرسل رابطاً أو آيدي.',
+    'numeric-too-short': 'الآيدي قصير جداً — أرسل الآيدي الكامل أو رابط الملف الشخصي.',
+    'invalid-url': 'الرابط غير صالح.',
+    'unsupported-host': 'الرابط ليس من فيسبوك.',
+    'invalid-id': 'الرابط لا يحتوي آيدي صالحاً.',
+    'no-profile-in-url': 'لم أجد ملفاً شخصياً في هذا الرابط.',
+    unrecognised: 'صيغة غير مفهومة.'
+  };
+  throw new Error(reasons[parsed.error] || 'لم أفهم المرجع المطلوب.');
+}
+
+function formatAge(ms) {
+  if (!Number.isFinite(ms) || ms < 0) return '—';
+  if (ms < 1000) return ms + ' ms';
+  return (ms / 1000).toFixed(2) + ' ث';
+}
+
+module.exports = {
+  name: 'قفل',
+  aliases: ['guard', 'قفل_اضافة'],
+  description: 'تثبيت أعضاء في المجموعة: يعيد إضافتهم لحظة خروجهم',
+  adminOnly: true,
+
+  async execute(api, event) {
+    const guard = event.runtime?.memberGuard;
+    const threadID = String(event.threadID || '');
+    const reply = text => api.sendMessage(text, threadID, event.messageID);
+    if (!guard) return reply('⚠️ حماية الأعضاء غير متاحة في هذه الجلسة.');
+
+    const args = Array.isArray(event.args) ? event.args.slice() : [];
+    const sub = String(args.shift() || 'حالة').toLowerCase();
+    const rest = args.join(' ').trim();
+
+    // Accept a tagged mention as the reference when no text was typed.
+    const mentionUid = event.mentions && typeof event.mentions === 'object'
+      ? normalizeUid(Object.values(event.mentions)[0])
+      : '';
+
+    if (['اضافة', 'أضف', 'add', 'lock'].includes(sub)) {
+      if (!rest && !mentionUid) {
+        return reply('📌 الاستخدام:\n*قفل اضافة <رابط الملف الشخصي أو الآيدي>\nمثال:\n*قفل اضافة https://www.facebook.com/profile.php?id=100012345678');
+      }
+      try {
+        const resolved = mentionUid ? { uid: mentionUid, how: 'mention' } : await resolveUserId(api, rest);
+        const record = guard.lock(threadID, resolved.uid, { addedBy: String(event.senderID || '') });
+        const total = guard.listLocked(threadID).length;
+        return reply('🔒 تم تثبيت العضو\n' +
+          '• الآيدي: ' + record.uid + '\n' +
+          '• الطريقة: ' + resolved.how + '\n' +
+          '• المثبّتون في هذه المجموعة: ' + total + '\n\n' +
+          'سيُعاد فوراً إلى المجموعة عند خروجه أو إزاحته.');
+      } catch (error) {
+        return reply('❌ فشل التثبيت: ' + String(error?.message || error).slice(0, 160));
+      }
+    }
+
+    if (['حذف', 'ازالة', 'إزالة', 'remove', 'unlock'].includes(sub)) {
+      if (!rest && !mentionUid) return reply('📌 الاستخدام: *قفل حذف <الآيدي>');
+      const uid = mentionUid || normalizeUid(rest.split(/\s+/)[0]) || '';
+      const removed = guard.unlock(threadID, uid);
+      return reply(removed ? '🔓 أُزيل التثبيت عن: ' + removed : '⚠️ هذا العضو غير مثبّت.');
+    }
+
+    if (['قائمة', 'list'].includes(sub)) {
+      const targets = guard.listLocked(threadID);
+      if (!targets.length) return reply('📭 لا يوجد أعضاء مثبّتون في هذه المجموعة.');
+      const lines = targets.slice(0, 30).map((target, index) =>
+        (index + 1) + '. ' + target.uid + (target.name ? ' — ' + target.name : '') +
+        ' (إعادات: ' + (target.readds || 0) + ')');
+      return reply('🔒 الأعضاء المثبّتون (' + targets.length + '):\n' + lines.join('\n'));
+    }
+
+    if (['مسح', 'تفريغ', 'clear'].includes(sub)) {
+      const count = guard.clearThread(threadID);
+      return reply('🧹 أُزيل تثبيت ' + count + ' عضو من هذه المجموعة.');
+    }
+
+    // default: status
+    const status = guard.status();
+    const last = status.lastReport;
+    const lines = [
+      '🛡️ حالة حماية الأعضاء',
+      '• المجموعات المفعّلة: ' + status.threads,
+      '• الأعضاء المثبّتون كلياً: ' + status.locks,
+      '• إعادات ناجحة: ' + status.totalReadds,
+      '• قاطع الأمان: ' + (status.circuitOpen ? 'مفتوح (إيقاف مؤقت بعد فشل متكرر)' : 'سليم')
+    ];
+    if (last) {
+      lines.push('• آخر محاولة: ' + (last.ok ? '✅ نجحت' : '❌ فشلت') +
+        ' — زمن الاستجابة: ' + formatAge(last.reactionMs) +
+        ' — محاولات: ' + last.attempts);
+    }
+    lines.push('', 'الأوامر: *قفل اضافة <رابط> | *قفل حذف <آيدي> | *قفل قائمة | *قفل مسح');
+    return reply(lines.join('\n'));
+  }
+};
