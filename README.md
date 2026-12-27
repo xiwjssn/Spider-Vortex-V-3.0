@@ -52,9 +52,9 @@ Each thread runs in one of two modes:
 *قفل وضع الكل                             fill mode: any departure adds the locked account
 *قفل وضع الخروج                           default mode: only re-add when it leaves itself
 *قفل وضع                                  show this thread's mode
-*قفل حذف <id>                             unlock
+*قفل حذف <id or link>                     unlock one account (no args = show the list)
+*قفل مسح                                  clear every lock in this thread
 *قفل قائمة                                list locked members
-*قفل مسح                                  clear this thread
 *قفل حالة                                 guard status, mode, last reaction time
 ```
 

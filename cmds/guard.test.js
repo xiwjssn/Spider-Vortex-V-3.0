@@ -107,3 +107,19 @@ test('*قفل وضع switches this thread to fill mode', async () => {
   await command.execute(api, event(['وضع', 'الخروج']));
   assert.strictEqual(guard.getMode('777'), 'target');
 });
+
+test('*قفل حذف accepts a profile link and reports the remaining count', async () => {
+  const { guard, api, sent, event } = harness();
+  guard.lock('777', '100012345678');
+  guard.lock('777', '100098765432');
+  await command.execute(api, event(['حذف', 'https://www.facebook.com/profile.php?id=100012345678']));
+  assert.strictEqual(guard.listLocked('777').length, 1);
+  assert.match(sent.pop(), /المتبقي في هذه المجموعة: 1/);
+});
+
+test('*قفل حذف without arguments lists what can be removed', async () => {
+  const { guard, api, sent, event } = harness();
+  guard.lock('777', '100012345678');
+  await command.execute(api, event(['حذف']));
+  assert.match(sent.pop(), /100012345678/);
+});

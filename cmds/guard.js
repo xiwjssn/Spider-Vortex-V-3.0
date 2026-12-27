@@ -88,10 +88,25 @@ module.exports = {
     }
 
     if (['حذف', 'ازالة', 'إزالة', 'remove', 'unlock'].includes(sub)) {
-      if (!rest && !mentionUid) return reply('📌 الاستخدام: *قفل حذف <الآيدي>');
-      const uid = mentionUid || normalizeUid(rest.split(/\s+/)[0]) || '';
+      if (!rest && !mentionUid) {
+        const targets = guard.listLocked(threadID);
+        return reply(targets.length
+          ? '📌 الاستخدام: *قفل حذف <الآيدي أو الرابط>\nولحذف الكل: *قفل مسح\n\nالمثبّتون حالياً:\n' +
+            targets.slice(0, 20).map((target, index) => (index + 1) + '. ' + target.uid).join('\n')
+          : '📭 لا يوجد أعضاء مثبّتون في هذه المجموعة — القائمة نظيفة.');
+      }
+      let uid = mentionUid || normalizeUid(rest.split(/\s+/)[0]) || '';
+      if (!uid) {
+        try { uid = (await resolveUserId(api, rest)).uid; }
+        catch (error) { return reply('❌ ' + String(error?.message || error).slice(0, 160)); }
+      }
       const removed = guard.unlock(threadID, uid);
-      return reply(removed ? '🔓 أُزيل التثبيت عن: ' + removed : '⚠️ هذا العضو غير مثبّت.');
+      if (!removed) {
+        return reply('⚠️ الحساب ' + uid + ' غير مثبّت في هذه المجموعة.\nلمعرفة المثبّتين: *قفل قائمة');
+      }
+      const left = guard.listLocked(threadID).length;
+      return reply('🔓 أُزيل التثبيت عن: ' + removed + '\n• المتبقي في هذه المجموعة: ' + left +
+        (left ? '' : '\n✅ القائمة صارت فارغة — البوت لن يضيف أحداً هنا.'));
     }
 
     if (['قائمة', 'list'].includes(sub)) {
