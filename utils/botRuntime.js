@@ -362,6 +362,14 @@ function createBotRuntime({ config, logger }) {
           receivedAt: Number(event.__receivedAt) || Date.now()
         }).then(report => {
           if (!api || !report) return;
+          if (memberGuard.state?.debug) {
+            const locked = report.reason === 'not-locked' ? 'غير مثبّت' : 'مثبّت';
+            humanWriter.wrap(api).sendMessage(
+              '\ud83d\udd0d \u062d\u062f\u062b \u062e\u0631\u0648\u062c: ' + String(leftUid) + ' \u2014 ' + locked +
+              ' \u2014 \u0627\u0644\u0646\u062a\u064a\u062c\u0629: ' + String(report.reason || (report.ok ? 'readded' : 'failed')),
+              event.threadID
+            ).catch(() => {});
+          }
           if (report.reason === 'bot-removed') {
             // The bot itself was removed from the thread: it can no longer act there,
             // so tell the owner privately instead of failing silently.

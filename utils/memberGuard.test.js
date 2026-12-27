@@ -152,3 +152,12 @@ test('status reports locks and the last attempt', async () => {
   assert.strictEqual(status.totalReadds, 1);
   assert.strictEqual(status.lastReport.ok, true);
 });
+
+test('debug mode toggles and survives a restart', () => {
+  const { guard, dir } = tempGuard();
+  assert.strictEqual(guard.status().debug, false);
+  assert.strictEqual(guard.setDebug(true), true);
+  assert.strictEqual(guard.status().debug, true);
+  const reloaded = new MemberGuard({ dataDir: dir, logger: { info() {}, warn() {}, error() {} } }).init();
+  assert.strictEqual(reloaded.status().debug, true);
+});

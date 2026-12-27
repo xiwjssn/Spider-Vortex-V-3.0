@@ -99,6 +99,23 @@ module.exports = {
       return reply('🔒 الأعضاء المثبّتون (' + targets.length + '):\n' + lines.join('\n'));
     }
 
+    if (['تشخيص', 'debug'].includes(sub)) {
+      const arg = String(args[0] || '').toLowerCase();
+      const enable = ['on', '1', 'تشغيل', 'نعم', 'true'].includes(arg);
+      const disable = ['off', '0', 'ايقاف', 'إيقاف', 'لا', 'false'].includes(arg);
+      if (!enable && !disable) {
+        const state = guard.status();
+        return reply('🔍 وضع التشخيص: ' + (state.debug ? 'مُفعّل' : 'مُعطّل') +
+          '\nللتشغيل: *قفل تشخيص on' +
+          '\nللإيقاف: *قفل تشخيص off' +
+          '\n\nعند التفعيل سأرسل في المجموعة سطراً عند كل حدث خروج، لأعرف هل يصل الحدث من فيسبوك أم لا.');
+      }
+      const value = guard.setDebug(enable);
+      return reply(value
+        ? '✅ وضع التشخيص مُفعّل — سأرسل هنا سطراً عند كل خروج عضو، مثبّتاً كان أو لا.'
+        : '⏹️ وضع التشخيص مُعطّل.');
+    }
+
     if (['اعادة', 'إعادة', 'readd', 'force'].includes(sub)) {
       const locked = guard.listLocked(threadID);
       if (!locked.length) return reply('📭 لا يوجد أعضاء مثبّتون في هذه المجموعة.');
@@ -179,7 +196,7 @@ module.exports = {
       } catch (error) {
         lines.push('• تعذّر قراءة معلومات المجموعة: ' + String(error?.message || error).slice(0, 90));
       }
-      lines.push('', 'الأوامر: اضافة | حذف | قائمة | اعادة | مسح | حالة | فحص');
+      lines.push('', 'الأوامر: اضافة | حذف | قائمة | اعادة | فحص | تشخيص | حالة');
       return reply(lines.join('\n'));
     }
 

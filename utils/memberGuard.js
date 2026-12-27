@@ -109,7 +109,7 @@ class MemberGuard {
     this.retryDelaysMs = retryDelaysMs;
     this.minReactionIntervalMs = minReactionIntervalMs;
     this.maxReaddsPerHour = maxReaddsPerHour;
-    this.state = { version: 1, threads: {}, circuit: { failures: 0, openedAt: 0 } };
+    this.state = { version: 1, threads: {}, circuit: { failures: 0, openedAt: 0 }, debug: false };
     this.lastReport = null;
     this.totalReadds = 0;
     this.traceFile = path.join(this.dataDir, 'member-guard-events.log');
@@ -122,6 +122,7 @@ class MemberGuard {
       if (parsed && typeof parsed === 'object' && parsed.threads && typeof parsed.threads === 'object') {
         this.state.threads = parsed.threads;
       }
+      if (typeof parsed?.debug === 'boolean') this.state.debug = parsed.debug;
       if (parsed?.circuit && typeof parsed.circuit === 'object') {
         this.state.circuit = { failures: Number(parsed.circuit.failures) || 0, openedAt: Number(parsed.circuit.openedAt) || 0 };
       }
@@ -310,6 +311,12 @@ class MemberGuard {
     return report;
   }
 
+  setDebug(value) {
+    this.state.debug = !!value;
+    this.save();
+    return this.state.debug;
+  }
+
   status() {
     const threads = Object.keys(this.state.threads).length;
     const locks = Object.values(this.state.threads)
@@ -321,6 +328,7 @@ class MemberGuard {
       circuitOpen: this.circuitOpen(),
       failures: this.state.circuit.failures || 0,
       lastReport: this.lastReport,
+      debug: !!this.state.debug,
       traceFile: this.traceFile
     };
   }
