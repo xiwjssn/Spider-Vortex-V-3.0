@@ -74,6 +74,9 @@ module.exports = {
         const record = guard.lock(threadID, resolved.uid, { addedBy: String(event.senderID || '') });
         const total = guard.listLocked(threadID).length;
         const mode = guard.getMode(threadID);
+        let selfUid = '';
+        try { selfUid = String(api.getCurrentUserID?.() || ''); } catch { selfUid = ''; }
+        const isSelf = selfUid && record.uid === selfUid;
         return reply('🔒 تم تثبيت العضو\n' +
           '• الآيدي: ' + record.uid + '\n' +
           '• الطريقة: ' + resolved.how + '\n' +
@@ -81,7 +84,13 @@ module.exports = {
           '• الوضع: ' + (mode === 'any' ? 'تعبئة — يُضاف عند خروج أي عضو' : 'حسب الخروج — يُعاد عند خروجه هو') + '\n\n' +
           (mode === 'any'
             ? 'سيُضاف هذا الحساب فور خروج أي عضو من المجموعة (لا يشترط أن يكون هو الخارج).'
-            : 'سيُعاد فوراً إلى المجموعة عند خروجه أو إزاحته.'));
+            : 'سيُعاد فوراً إلى المجموعة عند خروجه أو إزاحته.') +
+          (isSelf
+            ? '\n\n⚠️ تنبيه: هذا هو حساب البوت نفسه (' + selfUid + ').\nالبوت ما يقدر يضيف نفسه — لازم تثبّت حساباً آخر هو الذي تريد إضافته، أو حوّل الوضع إلى *قفل وضع الكل وأبقِ الرابط لحساب مختلف.'
+            : '') +
+          (mode === 'target' && !isSelf
+            ? '\n\n💡 تريد إضافته عند خروج أي شخص آخر؟ أرسل: *قفل وضع الكل'
+            : ''));
       } catch (error) {
         return reply('❌ فشل التثبيت: ' + String(error?.message || error).slice(0, 160));
       }

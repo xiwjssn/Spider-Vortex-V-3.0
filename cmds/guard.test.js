@@ -123,3 +123,18 @@ test('*قفل حذف without arguments lists what can be removed', async () => {
   await command.execute(api, event(['حذف']));
   assert.match(sent.pop(), /100012345678/);
 });
+
+test('*قفل اضافة warns when the locked account is the bot itself', async () => {
+  const { guard, api, sent, event } = harness();
+  api.getCurrentUserID = () => '61595192972844';
+  await command.execute(api, event(['اضافة', '61595192972844']));
+  assert.match(sent.pop(), /حساب البوت نفسه/);
+  assert.strictEqual(guard.listLocked('777').length, 1);
+});
+
+test('*قفل اضافة points to fill mode when locked in target mode', async () => {
+  const { api, sent, event } = harness();
+  api.getCurrentUserID = () => '1';
+  await command.execute(api, event(['اضافة', '100012345678']));
+  assert.match(sent.pop(), /قفل وضع الكل/);
+});
