@@ -5,34 +5,29 @@ const command = require('./version');
 
 function harness() {
   const sent = [];
-  const api = { sendMessage: (text, threadID) => { sent.push(text); return Promise.resolve(); } };
+  const api = { sendMessage: (text) => { sent.push(text); return Promise.resolve(); } };
   const event = { threadID: '1', messageID: 'm1', runtime: { getState: () => ({ uptimeMs: 65000 }) } };
   return { api, event, sent };
 }
 
-test('*نسخة reports the commit and every capability', async () => {
+test('*نسخة reports the commit, uptime and every capability', async () => {
   const { api, event, sent } = harness();
   await command.execute(api, event);
   const text = sent[0];
-  assert.match(text, /النسخة المشغّلة/);
+  assert.match(text, /النسخة على السيرفر/);
   assert.match(text, /الكوميت/);
   assert.match(text, /وضع التعبئة/);
-  assert.match(text, /مدة التشغيل/);
+  assert.match(text, /مدة تشغيل البوت/);
 });
 
-test('*نسخة tells the truth about fill mode', async () => {
-  const buildInfo = require('../utils/buildInfo');
-  const build = buildInfo.getBuild();
-  assert.ok(['string'].includes(typeof build.commit));
-  const fill = build.features.find(feature => feature.key === 'fill-mode');
-  assert.ok(fill, 'fill-mode probe must exist');
-  assert.strictEqual(fill.ok, true, 'this checkout must report fill mode as installed');
-  assert.strictEqual(build.readyForFill, true);
-});
-
-test('every probe resolves without throwing', () => {
-  const buildInfo = require('../utils/buildInfo');
-  for (const feature of buildInfo.features()) {
-    assert.strictEqual(typeof feature.ok, 'boolean', feature.key);
+test('every capability probe is satisfied by this checkout', () => {
+  for (const check of command.checks()) {
+    assert.strictEqual(check.ok, true, 'missing capability: ' + check.key + ' (' + check.label + ')');
   }
+});
+
+test('stamps are rendered without throwing', () => {
+  assert.ok(command.formatStamp('2026-12-27T15:32:47Z').length > 0);
+  assert.strictEqual(command.formatStamp('not-a-date'), '—');
+  assert.match(command.formatUptime(90061000), /يوم/);
 });
