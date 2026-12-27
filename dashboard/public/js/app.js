@@ -135,10 +135,17 @@ async function status() {
   $('#connection-status').textContent = s.status;
   $('#connection-retries').textContent = s.reconnectAttempts;
   $('#connection-last').textContent = fmt(s.lastConnection);
+  const build = s.build || {};
+  const buildLabel = build.commit && build.commit !== 'unknown'
+    ? build.commit + (build.commitDateLocal ? ' · ' + build.commitDateLocal : '')
+    : 'unknown';
+  const fillReady = (build.features || []).find(f => f.key === 'fill-mode');
   $('#bot-details').innerHTML = [['Name', s.bot], ['Prefix', s.prefix], ['Status', s.status], ['Version', s.version],
+    ['Build (commit)', buildLabel], ['Started', build.startedAtLocal || '—'],
+    ['Fill mode', fillReady ? (fillReady.ok ? 'installed' : 'missing') : 'unknown'],
     ['Uptime', duration(s.uptimeMs)], ['Loaded commands', s.commands], ['Last error', s.lastError || 'None'],
     ['Last reconnect', fmt(s.lastDisconnect)]].map(([k, v]) => `<div class="detail-row"><span>${esc(k)}</span><b>${esc(String(v))}</b></div>`).join('');
-  $('#footer-version').textContent = 'v' + s.version;
+  $('#footer-version').textContent = 'v' + s.version + (build.commit && build.commit !== 'unknown' ? ' · ' + build.commit : '');
   updateSessionHealth(s);
   updateAppStateRefresh(s.appStateRefresh);
   const outbound = s.outboundProtection || {};

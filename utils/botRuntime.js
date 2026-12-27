@@ -173,7 +173,8 @@ function createBotRuntime({ config, logger }) {
           lastFailureAt: null, lastError: null, nextRefreshAt: null, refreshing: false,
           intervalMs: 3 * 60 * 60 * 1000
         },
-        outboundProtection: humanWriter.getState(), botID: null, version: require('../package.json').version
+        outboundProtection: humanWriter.getState(), botID: null, version: require('../package.json').version,
+        build: require('./buildInfo').summary()
       };
     },
     getCommands() {
