@@ -40,7 +40,7 @@ Commands live in `cmds/` and export `name`, `aliases`, `description`, `execute(a
 
 ### Checking which build is actually running
 
-`*نسخة` (aliases `*version`, `*اصدار`, `*build`) answers "did the new code get installed?" from inside Messenger. It reports the git commit the process started from, when the server started, and a line per capability that only exists in newer code (`وضع التعبئة`, `حذف التثبيت بالرابط`, `تحذير حساب البوت`, `وضع التشخيص`, `تقرير النسخة`). A missing capability is reported as `غير موجودة ❌` instead of guessing. The same object is exposed at `/api/status` under `build` and rendered in the dashboard details panel, so the deploy state is visible without any terminal.
+`*نسخة` (aliases `*version`, `*اصدار`, `*build`) answers "did the new code get installed?" from inside Messenger. It reports the git commit the process started from, when the server started, and a line per capability that only exists in newer code (`وضع التعبئة`, `حذف التثبيت بالرابط`, `تحذير حساب البوت`, `وضع التشخيص`, `تقرير النسخة`). A missing capability is reported as `غير موجودة ❌` instead of guessing. The dashboard has a **قفل الأعضاء** page (owner only): it lists every guarded thread with its mode, lets you add an account by profile link or numeric id with a *one-shot* checkbox, switch between تعبئة / حسب الخروج, delete a single lock, or clear a thread. It is backed by `GET /api/guard` and `POST /api/guard/lock|mode|unlock|clear`, and it shows the last attempt with the reaction time and a line per target, so a skip (`cooldown`, `hourly-cap`, `already-inside`) is visible instead of silent. The same object is exposed at `/api/status` under `build` and rendered in the dashboard details panel, so the deploy state is visible without any terminal.
 
 ### Member guard (`*قفل`) — instant re-add / auto-fill
 
@@ -49,6 +49,8 @@ Locks selected accounts inside a group chat. When Facebook delivers a `log:unsub
 Each thread runs in one of two modes:
 
 - **`target` (default)** — the locked account is added back only when that same account leaves.
+Locks are **one-shot by default in fill mode**: the linked account is added once, the bot reports `✅ تمت الإضافة` with the measured reaction time, and the account is removed from the list automatically (`report.consumed`). Append `دائم` (or `keep`) to an `*قفل اضافة` command to keep an account locked permanently instead.
+
 - **`any` (fill)** — *anybody* leaving triggers an add of every locked account that is currently outside the group. The identity of the leaver is irrelevant, and the locked account does not need to have ever been a member. The member list is taken from the `log:unsubscribe` payload itself (zero network calls before the add), so the reaction is a single event-loop hop — measured `reactionMs` is 0–2 ms in tests; `getThreadInfo` is only used as a fallback when a payload carries no list, and if it is unavailable the add is attempted anyway.
 
 ```

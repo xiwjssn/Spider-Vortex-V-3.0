@@ -210,6 +210,47 @@ async function startDashboard({ config, logger, runtime }) {
 
   app.get('/api/status', (req, res) => res.json(runtime.getState()));
   app.get('/api/commands', (req, res) => res.json({ commands: runtime.getCommands() }));
+
+  // ---- member guard: locks managed from the dashboard ----
+  app.get('/api/guard', (req, res) => res.json(runtime.memberGuard.snapshot()));
+  app.post('/api/guard/lock', async (req, res) => {
+    try {
+      const threadID = String(req.body?.threadID || '').trim();
+      if (!/^\d{5,32}$/.test(threadID)) return res.status(400).json({ error: 'معرّف المجموعة غير صالح (أرقام فقط).' });
+      const reference = String(req.body?.reference || '').trim();
+      if (!reference) return res.status(400).json({ error: 'اكتب رابط الحساب أو آيدي الرقمي.' });
+      const once = req.body?.once !== false;
+      const uid = await runtime.resolveUid(reference);
+      const record = runtime.memberGuard.lock(threadID, uid, { addedBy: 'dashboard', once });
+      logger.info('GUARD_LOCK_ADDED', { threadID, uid, once });
+      res.json({ ok: true, record, mode: runtime.memberGuard.getMode(threadID), snapshot: runtime.memberGuard.snapshot() });
+    } catch (e) { res.status(400).json({ error: String(e.message || e).slice(0, 200) }); }
+  });
+  app.post('/api/guard/mode', (req, res) => {
+    try {
+      const threadID = String(req.body?.threadID || '').trim();
+      const mode = req.body?.mode === 'any' ? 'any' : 'target';
+      if (!/^\d{5,32}$/.test(threadID)) return res.status(400).json({ error: 'معرّف المجموعة غير صالح.' });
+      runtime.memberGuard.setMode(threadID, mode);
+      res.json({ ok: true, mode, snapshot: runtime.memberGuard.snapshot() });
+    } catch (e) { res.status(400).json({ error: String(e.message || e).slice(0, 200) }); }
+  });
+  app.post('/api/guard/unlock', (req, res) => {
+    try {
+      const threadID = String(req.body?.threadID || '').trim();
+      const uid = String(req.body?.uid || '').trim();
+      const removed = runtime.memberGuard.unlock(threadID, uid);
+      res.json({ ok: true, removed, snapshot: runtime.memberGuard.snapshot() });
+    } catch (e) { res.status(400).json({ error: String(e.message || e).slice(0, 200) }); }
+  });
+  app.post('/api/guard/clear', (req, res) => {
+    try {
+      const threadID = String(req.body?.threadID || '').trim();
+      const count = runtime.memberGuard.clearThread(threadID);
+      res.json({ ok: true, count, snapshot: runtime.memberGuard.snapshot() });
+    } catch (e) { res.status(400).json({ error: String(e.message || e).slice(0, 200) }); }
+  });
+
   app.get('/api/commands/:name/source', (req, res) => {
     try { res.json({ source: runtime.getCommandSource(req.params.name) }); }
     catch { res.status(404).json({ error: 'Command not found' }); }

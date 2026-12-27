@@ -160,6 +160,34 @@ function createBotRuntime({ config, logger }) {
     startRepeatingMessage,
     stopRepeatingMessage,
     memberGuard,
+    async resolveUid(reference) {
+      const { parseProfileReference, normalizeUid } = require('./memberGuard');
+      const parsed = parseProfileReference(reference);
+      if (parsed.uid) return parsed.uid;
+      if (parsed.username) {
+        if (!api || typeof api.getUserID !== 'function') throw new Error('هذا الإصدار لا يدعم تحويل اسم المستخدم — استخدم رابط profile.php?id=…');
+        const value = await new Promise((resolve, reject) => {
+          const timer = setTimeout(() => reject(new Error('انتهت مهلة تحويل اسم المستخدم')), 12000);
+          try {
+            api.getUserID(parsed.username, (error, data) => {
+              clearTimeout(timer);
+              error ? reject(error instanceof Error ? error : new Error(String(error))) : resolve(data);
+            });
+          } catch (error) { clearTimeout(timer); reject(error); }
+        });
+        const uid = normalizeUid(value);
+        if (uid) return uid;
+        throw new Error('لم أستطع استخراج آيدي من هذا الاسم.');
+      }
+      const reasons = {
+        empty: 'لم تُرسل رابطاً أو آيدي.',
+        'numeric-too-short': 'الآيدي قصير جداً.',
+        'invalid-url': 'الرابط غير صالح.',
+        'unsupported-host': 'الرابط ليس من فيسبوك.',
+        'no-profile-in-url': 'لم أجد ملفاً شخصياً في هذا الرابط.'
+      };
+      throw new Error(reasons[parsed.error] || 'مرجع غير مفهوم.');
+    },
     getState() {
       return {
         bot: config.botName, prefix: config.prefix, status, fcaStatus: status, mqttStatus,
@@ -403,7 +431,20 @@ function createBotRuntime({ config, logger }) {
             }
             return;
           }
-          if (!report.acted || report.ok) return;
+          if (!report.acted) return;
+          if (report.ok) {
+            // Report the add and, for one-shot entries, say plainly that the
+            // account was dropped from the lock list so it is never repeated.
+            const added = (report.results || []).filter(item => item.ok);
+            const lines = ['\u2705 \u062a\u0645\u062a \u0627\u0644\u0625\u0636\u0627\u0641\u0629: ' +
+              added.map(item => item.uid).join('\u060c ') +
+              ' \u2014 \u062e\u0644\u0627\u0644 ' + (report.reactionMs ?? 0) + ' \u0645\u0644\u0644\u064a \u062b\u0627\u0646\u064a\u0629'];
+            if (report.leftUid) lines.push('\u0627\u0644\u0630\u064a \u062e\u0631\u062c: ' + report.leftUid);
+            const forgotten = added.filter(item => item.forgotten).map(item => item.uid);
+            if (forgotten.length) lines.push('\ud83e\uddf9 \u0623\u064f\u0632\u064a\u0644 \u0645\u0646 \u0642\u0627\u0626\u0645\u0629 \u0627\u0644\u0642\u0641\u0644 (\u0645\u0631\u0629 \u0648\u0627\u062d\u062f\u0629): ' + forgotten.join('\u060c '));
+            humanWriter.wrap(api).sendMessage(lines.join('\n'), event.threadID).catch(() => {});
+            return;
+          }
           const text = '\u26a0\ufe0f \u062a\u0639\u0630\u0651\u0631\u062a \u0625\u0636\u0627\u0641\u0629 ' +
             report.uid + ' \u0628\u0639\u062f ' + report.attempts + ' \u0645\u062d\u0627\u0648\u0644\u0627\u062a.\n' +
             '\u0627\u0644\u0633\u0628\u0628: ' + (report.error || 'unknown') +

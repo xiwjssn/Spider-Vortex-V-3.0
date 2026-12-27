@@ -138,3 +138,28 @@ test('*قفل اضافة points to fill mode when locked in target mode', async 
   await command.execute(api, event(['اضافة', '100012345678']));
   assert.match(sent.pop(), /قفل وضع الكل/);
 });
+
+test('locking in fill mode is one-shot by default', async () => {
+  const { guard, api, sent, event } = harness();
+  guard.setMode('777', 'any');
+  await command.execute(api, event(['اضافة', '100012345678']));
+  assert.strictEqual(guard.listLocked('777')[0].once, true);
+  assert.match(sent.pop(), /لمرة واحدة/);
+});
+
+test('the word دائم keeps the lock permanent, the word مرة makes it one-shot', async () => {
+  const { guard, api, event } = harness();
+  await command.execute(api, event(['اضافة', '100011111111', 'دائم']));
+  assert.strictEqual(guard.listLocked('777')[0].once, false);
+  guard.setMode('777', 'target');
+  await command.execute(api, event(['اضافة', '100022222222', 'مرة']));
+  const record = guard.listLocked('777').find(item => item.uid === '100022222222');
+  assert.strictEqual(record.once, true);
+});
+
+test('*قفل قائمة marks one-shot accounts', async () => {
+  const { guard, api, sent, event } = harness();
+  guard.lock('777', '100012345678', { once: true });
+  await command.execute(api, event(['قائمة']));
+  assert.match(sent.pop(), /مرة واحدة/);
+});

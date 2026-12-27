@@ -255,3 +255,32 @@ test('fill mode falls back to getThreadInfo only when the payload has no list', 
   assert.strictEqual(report.reason, 'already-inside');
   assert.strictEqual(api.calls.length, 0);
 });
+
+test('a one-shot lock is used once, reported and removed from the list', async () => {
+  const { guard } = tempGuard();
+  guard.setMode('920', 'any');
+  guard.lock('920', '100012345678', { once: true });
+  const api = fakeApi();
+  const report = await guard.handleUnsubscribe({
+    api, threadID: '920', uid: '100099999999', participantIDs: ['100099999999']
+  });
+  assert.strictEqual(report.ok, true);
+  assert.deepStrictEqual(report.consumed, ['100012345678']);
+  assert.strictEqual(report.results[0].forgotten, true);
+  assert.strictEqual(guard.listLocked('920').length, 0, 'the account must be forgotten');
+  assert.strictEqual(guard.snapshot().threads[0].locks.length, 0);
+});
+
+test('a permanent lock survives and is never consumed', async () => {
+  const { guard } = tempGuard();
+  guard.setMode('921', 'any');
+  guard.lock('921', '100012345678', { once: false });
+  const api = fakeApi();
+  await guard.handleUnsubscribe({ api, threadID: '921', uid: '100099999999', participantIDs: ['100099999999'] });
+  assert.strictEqual(guard.listLocked('921').length, 1);
+  assert.strictEqual(guard.listLocked('921')[0].once, false);
+  const snapshot = guard.snapshot();
+  assert.strictEqual(snapshot.threads[0].mode, 'any');
+  assert.strictEqual(snapshot.threads[0].locks[0].uid, '100012345678');
+  assert.ok(snapshot.limits.cooldownMs > 0);
+});

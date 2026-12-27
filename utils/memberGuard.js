@@ -171,7 +171,7 @@ class MemberGuard {
     } catch { /* tracing must never break the guard */ }
   }
 
-  lock(threadID, uid, { name = '', addedBy = '' } = {}) {
+  lock(threadID, uid, { name = '', addedBy = '', once = false } = {}) {
     const target = normalizeUid(uid);
     if (!target) throw new Error('Invalid user ID.');
     const entry = this.threadEntry(threadID, true);
@@ -182,7 +182,10 @@ class MemberGuard {
       addedBy: String(addedBy || existing?.addedBy || '').slice(0, 40),
       addedAt: existing?.addedAt || new Date(this.now()).toISOString(),
       readds: Number(existing?.readds) || 0,
-      lastReaddAt: Number(existing?.lastReaddAt) || 0
+      lastReaddAt: Number(existing?.lastReaddAt) || 0,
+      // One-shot entries are forgotten the moment they are used: the bot reports
+      // the add and drops the account from the lock list by itself.
+      once: once === true
     };
     this.save();
     return entry.targets[target];
@@ -320,6 +323,7 @@ class MemberGuard {
     }
 
     const results = [];
+    const consumed = [];
     let anySuccess = false;
     let firstError = '';
     let maxAttempts = 0;
@@ -368,7 +372,13 @@ class MemberGuard {
         entry.readds.push(record.lastReaddAt);
         this.totalReadds += 1;
         this.noteSuccess();
-        results.push({ uid: record.uid, ok: true, attempts, reactionMs });
+        let forgotten = false;
+        if (record.once) {
+          delete entry.targets[record.uid];
+          forgotten = true;
+          consumed.push(record.uid);
+        }
+        results.push({ uid: record.uid, ok: true, attempts, reactionMs, forgotten });
         this.logger.info?.('MEMBER_GUARD_READD', { threadID: key, uid: record.uid, attempts, reactionMs, mode });
         this.appendTrace({ outcome: 'readded', threadID: key, uid: record.uid, attempts, reactionMs, mode });
       } else {
@@ -402,6 +412,7 @@ class MemberGuard {
       totalMs: Math.max(0, this.now() - receivedAt),
       threadID: key,
       results,
+      consumed,
       error: firstError
     };
     this.lastReport = report;
@@ -412,6 +423,34 @@ class MemberGuard {
     this.state.debug = !!value;
     this.save();
     return this.state.debug;
+  }
+
+  snapshot() {
+    const threads = Object.entries(this.state.threads || {}).map(([threadID, entry]) => {
+      const locks = Object.values(entry.targets || {}).map(record => ({
+        uid: record.uid,
+        name: record.name || '',
+        once: record.once === true,
+        readds: Number(record.readds) || 0,
+        addedAt: record.addedAt || null,
+        lastReaddAt: Number(record.lastReaddAt) || 0
+      }));
+      return {
+        threadID,
+        mode: entry.mode === 'any' ? 'any' : 'target',
+        locks,
+        readdsLastHour: this.hourlyReaddCount(entry)
+      };
+    }).sort((a, b) => b.locks.length - a.locks.length);
+    return {
+      threads,
+      status: this.status(),
+      limits: {
+        cooldownMs: this.minReactionIntervalMs,
+        maxReaddsPerHour: this.maxReaddsPerHour,
+        retryDelaysMs: this.retryDelaysMs
+      }
+    };
   }
 
   status() {

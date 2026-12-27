@@ -235,6 +235,41 @@ function applyRole(role) {
     }
   }
 }
+async function guard() {
+  const box = $('#guard-threads');
+  if (!box) return;
+  try {
+    const d = await api('/api/guard');
+    const threads = d.threads || [];
+    const limits = d.limits || {};
+    if ($('#guard-limits')) {
+      $('#guard-limits').textContent = 'حدود الأمان: ' + Math.round((limits.cooldownMs || 15000) / 1000) +
+        ' ثانية بين كل إضافتين لنفس الحساب · ' + (limits.maxReaddsPerHour || 6) + ' إضافة/الساعة لكل مجموعة.';
+    }
+    box.innerHTML = threads.length ? threads.map(t => {
+      const locks = (t.locks || []).map(l =>
+        '<div class="detail-row"><span>' + esc(l.uid) + (l.once ? ' <span class="role-badge">مرة واحدة</span>' : '') +
+        '<small class="muted"> · إعادات: ' + (l.readds || 0) + '</small></span><b><button class="member-remove" data-guard-unlock="' +
+        esc(l.uid) + '" data-guard-thread="' + esc(t.threadID) + '">حذف</button></b></div>').join('');
+      return '<article class="panel" style="margin-bottom:12px"><div class="panel-head"><div><b>' + esc(t.threadID) + '</b>' +
+        '<p class="muted">عدد المثبّتين: ' + t.locks.length + ' · إضافات آخر ساعة: ' + (t.readdsLastHour || 0) + '</p></div><div class="button-row">' +
+        '<button class="secondary" data-guard-mode="any" data-guard-thread="' + esc(t.threadID) + '"' + (t.mode === 'any' ? ' disabled' : '') + '>تعبئة</button>' +
+        '<button class="secondary" data-guard-mode="target" data-guard-thread="' + esc(t.threadID) + '"' + (t.mode === 'target' ? ' disabled' : '') + '>حسب الخروج</button>' +
+        '<button class="danger" data-guard-clear="' + esc(t.threadID) + '">مسح الكل</button></div></div>' +
+        '<p class="muted">الوضع: ' + (t.mode === 'any' ? 'تعبئة — أي خروج يُضيف الحساب' : 'حسب الخروج — يُعاد الحساب إذا خرج هو') + '</p>' +
+        (locks || '<p class="muted">لا يوجد مثبّتون في هذه المجموعة.</p>') + '</article>';
+    }).join('') : '<p class="muted">لا توجد مجموعات مقفلة بعد.</p>';
+    const last = (d.status || {}).lastReport;
+    $('#guard-last').innerHTML = last
+      ? '<div class="detail-row"><span>النتيجة</span><b>' + (last.ok ? '✅ نجحت' : '❌ فشلت') + '</b></div>' +
+        '<div class="detail-row"><span>الوضع</span><b>' + esc(last.mode || 'target') + '</b></div>' +
+        '<div class="detail-row"><span>الذي خرج</span><b>' + esc(last.leftUid || '—') + '</b></div>' +
+        '<div class="detail-row"><span>زمن التفاعل</span><b>' + (last.reactionMs || 0) + ' مللي ثانية</b></div>' +
+        (last.results || []).map(r => '<div class="detail-row"><span>' + esc(r.uid) + '</span><b>' +
+          (r.ok ? '✅ أُضيف' + (r.forgotten ? ' وحُذف من القائمة' : '') : '❌ ' + esc(r.error || r.reason || 'فشل')) + '</b></div>').join('')
+      : '<p class="muted">لا يوجد بعد.</p>';
+  } catch (e) { box.innerHTML = '<p class="muted">' + esc(e.message) + '</p>'; }
+}
 async function refreshAll() {
   try {
     const jobs = [status(), commands(), logs()];
@@ -265,6 +300,31 @@ document.addEventListener('click', async e => {
   if (ownerRm && confirm('Remove this Owner? At least one Owner must remain.')) {
     try { await api('/api/owners/' + encodeURIComponent(ownerRm.dataset.removeOwner), { method: 'DELETE' }); await admins(); notice('Owner removed and saved.'); }
     catch (x) { notice(x.message, true); }
+  }
+  const guardUnlock = e.target.closest('[data-guard-unlock]');
+  if (guardUnlock) {
+    try {
+      const d = await api('/api/guard/unlock', { method: 'POST', body: JSON.stringify({ threadID: guardUnlock.dataset.guardThread, uid: guardUnlock.dataset.guardUnlock }) });
+      notice('تم حذف الحساب من القائمة.'); guard().catch(() => {}); if (d && d.snapshot) guard().catch(() => {});
+    } catch (x) { notice(x.message, true); }
+    return;
+  }
+  const guardMode = e.target.closest('[data-guard-mode]');
+  if (guardMode) {
+    try {
+      await api('/api/guard/mode', { method: 'POST', body: JSON.stringify({ threadID: guardMode.dataset.guardThread, mode: guardMode.dataset.guardMode }) });
+      notice('تم تغيير الوضع إلى ' + (guardMode.dataset.guardMode === 'any' ? 'تعبئة' : 'حسب الخروج') + '.');
+      await guard();
+    } catch (x) { notice(x.message, true); }
+    return;
+  }
+  const guardClear = e.target.closest('[data-guard-clear]');
+  if (guardClear && confirm('مسح كل المثبّتين في هذه المجموعة؟')) {
+    try {
+      await api('/api/guard/clear', { method: 'POST', body: JSON.stringify({ threadID: guardClear.dataset.guardClear }) });
+      notice('تم مسح قائمة القفل لهذه المجموعة.'); await guard();
+    } catch (x) { notice(x.message, true); }
+    return;
   }
   const rm = e.target.closest('[data-remove-admin]');
   if (rm && confirm('Remove this admin?')) {
@@ -297,6 +357,7 @@ document.addEventListener('click', e => {
   $$('#nav a').forEach(n => n.classList.toggle('active', n === a));
   $('#page-title').textContent = a.textContent.trim().replace(/^[^a-zA-Z]+/, '');
   $('#sidebar').classList.remove('open');
+  if (id === 'guard') guard().catch(() => {});
 });
 ensureAppStateRefreshPanel();
 $('#validate-appstate').addEventListener('click', async () => {
@@ -369,6 +430,25 @@ $('#admin-form').addEventListener('submit', async e => {
   try { await api('/api/admins', { method: 'POST', body: JSON.stringify({ id: $('#admin-id').value }) }); $('#admin-id').value = ''; await admins(); notice('Admin saved.'); }
   catch (x) { notice(x.message, true); }
 });
+if ($('#guard-form')) {
+  $('#guard-form').addEventListener('submit', async e => {
+    e.preventDefault();
+    const button = $('#guard-form').querySelector('button.primary');
+    button.disabled = true;
+    try {
+      const d = await api('/api/guard/lock', { method: 'POST', body: JSON.stringify({
+        threadID: $('#guard-thread').value.trim(),
+        reference: $('#guard-ref').value.trim(),
+        once: $('#guard-once').checked
+      }) });
+      notice('تم إضافة القفل: ' + (d.record ? d.record.uid : '') + (d.record && d.record.once ? ' (لمرة واحدة)' : ' (دائم)'));
+      $('#guard-ref').value = '';
+      await guard();
+    } catch (x) { notice(x.message, true); }
+    finally { button.disabled = false; }
+  });
+  $('#guard-refresh').addEventListener('click', () => guard().catch(() => {}));
+}
 $('#settings-form').addEventListener('submit', async e => {
   e.preventDefault();
   try { await api('/api/settings', { method: 'PUT', body: JSON.stringify({ botName: $('#bot-name').value, prefix: $('#prefix').value, language: $('#language').value }) }); notice('Settings saved.'); await status(); }

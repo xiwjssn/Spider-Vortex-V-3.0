@@ -66,14 +66,29 @@ module.exports = {
       : '';
 
     if (['اضافة', 'أضف', 'add', 'lock'].includes(sub)) {
-      if (!rest && !mentionUid) {
-        return reply('📌 الاستخدام:\n*قفل اضافة <رابط الملف الشخصي أو الآيدي>\nمثال:\n*قفل اضافة https://www.facebook.com/profile.php?id=100012345678');
+      // Trailing keyword decides the lifetime of the lock:
+      //   مرة / لمرة / once   -> forgotten right after the account is added
+      //   دائم / دايم / keep  -> stays in the list and keeps being re-added
+      const words = rest.split(/\s+/).filter(Boolean);
+      const last = String(words[words.length - 1] || '').toLowerCase();
+      const onceWords = ['مرة', 'لمرة', 'مره', 'لمره', 'once', 'one'];
+      const keepWords = ['دائم', 'دايم', 'دائمة', 'keep', 'always'];
+      let onceFlag = null;
+      if (onceWords.includes(last)) { onceFlag = true; words.pop(); }
+      else if (keepWords.includes(last)) { onceFlag = false; words.pop(); }
+      const reference = words.join(' ').trim();
+      if (!reference && !mentionUid) {
+        return reply('📌 الاستخدام:\n*قفل اضافة <رابط الملف الشخصي أو الآيدي> [مرة|دائم]\n' +
+          '• في وضع التعبئة الافتراضي «مرة»: الحساب يُضاف مرة واحدة ثم يُحذف من القائمة تلقائياً.\n' +
+          '• أضف كلمة «دائم» ليُعاد كل مرة.\nمثال:\n*قفل اضافة https://www.facebook.com/profile.php?id=100012345678 مرة');
       }
       try {
-        const resolved = mentionUid ? { uid: mentionUid, how: 'mention' } : await resolveUserId(api, rest);
-        const record = guard.lock(threadID, resolved.uid, { addedBy: String(event.senderID || '') });
-        const total = guard.listLocked(threadID).length;
+        const resolved = mentionUid ? { uid: mentionUid, how: 'mention' } : await resolveUserId(api, reference);
         const mode = guard.getMode(threadID);
+        // Fill mode is one-shot by default: the account is used once, reported, then forgotten.
+        const once = onceFlag === null ? mode === 'any' : onceFlag;
+        const record = guard.lock(threadID, resolved.uid, { addedBy: String(event.senderID || ''), once });
+        const total = guard.listLocked(threadID).length;
         let selfUid = '';
         try { selfUid = String(api.getCurrentUserID?.() || ''); } catch { selfUid = ''; }
         const isSelf = selfUid && record.uid === selfUid;
@@ -81,7 +96,8 @@ module.exports = {
           '• الآيدي: ' + record.uid + '\n' +
           '• الطريقة: ' + resolved.how + '\n' +
           '• المثبّتون في هذه المجموعة: ' + total + '\n' +
-          '• الوضع: ' + (mode === 'any' ? 'تعبئة — يُضاف عند خروج أي عضو' : 'حسب الخروج — يُعاد عند خروجه هو') + '\n\n' +
+          '• الوضع: ' + (mode === 'any' ? 'تعبئة — يُضاف عند خروج أي عضو' : 'حسب الخروج — يُعاد عند خروجه هو') + '\n' +
+          '• المدة: ' + (once ? 'لمرة واحدة — يُحذف تلقائياً بعد الإضافة' : 'دائم — يبقى في القائمة') + '\n\n' +
           (mode === 'any'
             ? 'سيُضاف هذا الحساب فور خروج أي عضو من المجموعة (لا يشترط أن يكون هو الخارج).'
             : 'سيُعاد فوراً إلى المجموعة عند خروجه أو إزاحته.') +
@@ -123,7 +139,7 @@ module.exports = {
       if (!targets.length) return reply('📭 لا يوجد أعضاء مثبّتون في هذه المجموعة.');
       const lines = targets.slice(0, 30).map((target, index) =>
         (index + 1) + '. ' + target.uid + (target.name ? ' — ' + target.name : '') +
-        ' (إعادات: ' + (target.readds || 0) + ')');
+        ' (إعادات: ' + (target.readds || 0) + (target.once ? ' · مرة واحدة' : '') + ')');
       return reply('🔒 الأعضاء المثبّتون (' + targets.length + '):\n' + lines.join('\n'));
     }
 
