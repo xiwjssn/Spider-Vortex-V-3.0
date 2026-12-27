@@ -99,6 +99,51 @@ module.exports = {
       return reply('🔒 الأعضاء المثبّتون (' + targets.length + '):\n' + lines.join('\n'));
     }
 
+    if (['اعادة', 'إعادة', 'readd', 'force'].includes(sub)) {
+      const locked = guard.listLocked(threadID);
+      if (!locked.length) return reply('📭 لا يوجد أعضاء مثبّتون في هذه المجموعة.');
+      if (typeof api.addUserToGroup !== 'function') {
+        return reply('❌ هذا الإصدار لا يوفّر addUserToGroup — لا يمكن الإضافة إطلاقاً.');
+      }
+      let participants = [];
+      try {
+        const info = await new Promise((resolve, reject) => {
+          const timer = setTimeout(() => reject(new Error('انتهت المهلة')), 12000);
+          try {
+            api.getThreadInfo(threadID, (error, value) => {
+              clearTimeout(timer);
+              error ? reject(error instanceof Error ? error : new Error(String(error))) : resolve(value);
+            });
+          } catch (error) { clearTimeout(timer); reject(error); }
+        });
+        participants = Array.isArray(info?.participantIDs) ? info.participantIDs.map(String) : [];
+      } catch (error) {
+        return reply('❌ تعذّر قراءة أعضاء المجموعة: ' + String(error?.message || error).slice(0, 90));
+      }
+      const missing = locked.map(target => target.uid).filter(uid => !participants.includes(uid));
+      if (!missing.length) return reply('✅ كل الأعضاء المثبّتين موجودون في المجموعة حالياً.');
+      const results = [];
+      for (const uid of missing.slice(0, 5)) {
+        const startedAt = Date.now();
+        try {
+          await new Promise((resolve, reject) => {
+            const timer = setTimeout(() => reject(new Error('انتهت المهلة')), 15000);
+            try {
+              api.addUserToGroup(uid, threadID, (error, value) => {
+                clearTimeout(timer);
+                error ? reject(error instanceof Error ? error : new Error(String(error))) : resolve(value);
+              });
+            } catch (error) { clearTimeout(timer); reject(error); }
+          });
+          results.push('✅ ' + uid + ' — ' + (Date.now() - startedAt) + ' ms');
+        } catch (error) {
+          results.push('❌ ' + uid + ' — ' + String(error?.message || error).slice(0, 90));
+        }
+        await new Promise(resolve => setTimeout(resolve, 1200));
+      }
+      return reply('🔁 محاولة إعادة يدوية (' + missing.length + ' خارج المجموعة):\n' + results.join('\n'));
+    }
+
     if (['فحص', 'check', 'diag', 'تشخيص'].includes(sub)) {
       const lines = ['🔎 فحص حماية الأعضاء'];
       lines.push('• إضافة الأعضاء (addUserToGroup): ' +
@@ -134,7 +179,7 @@ module.exports = {
       } catch (error) {
         lines.push('• تعذّر قراءة معلومات المجموعة: ' + String(error?.message || error).slice(0, 90));
       }
-      lines.push('', 'الأوامر: اضافة | حذف | قائمة | مسح | حالة | فحص');
+      lines.push('', 'الأوامر: اضافة | حذف | قائمة | اعادة | مسح | حالة | فحص');
       return reply(lines.join('\n'));
     }
 
@@ -158,7 +203,7 @@ module.exports = {
         ' — زمن الاستجابة: ' + formatAge(last.reactionMs) +
         ' — محاولات: ' + last.attempts);
     }
-    lines.push('', 'الأوامر: *قفل اضافة <رابط> | *قفل حذف <آيدي> | *قفل قائمة | *قفل مسح');
+    lines.push('', 'الأوامر: اضافة <رابط> | حذف <آيدي> | قائمة | اعادة | مسح | فحص');
     return reply(lines.join('\n'));
   }
 };
