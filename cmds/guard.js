@@ -222,6 +222,7 @@ module.exports = {
 
     if (['فحص', 'check', 'diag', 'تشخيص'].includes(sub)) {
       const lines = ['🔎 فحص حماية الأعضاء'];
+      lines.push('• معرّف المجموعة (threadID): ' + threadID + ' ← استخدمه في صفحة «قفل الأعضاء» بالواجهة');
       lines.push('• إضافة الأعضاء (addUserToGroup): ' +
         (typeof api.addUserToGroup === 'function' ? 'متاحة ✅' : 'غير متاحة ❌'));
       let selfUid = '';
