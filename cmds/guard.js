@@ -99,6 +99,45 @@ module.exports = {
       return reply('🔒 الأعضاء المثبّتون (' + targets.length + '):\n' + lines.join('\n'));
     }
 
+    if (['فحص', 'check', 'diag', 'تشخيص'].includes(sub)) {
+      const lines = ['🔎 فحص حماية الأعضاء'];
+      lines.push('• إضافة الأعضاء (addUserToGroup): ' +
+        (typeof api.addUserToGroup === 'function' ? 'متاحة ✅' : 'غير متاحة ❌'));
+      let selfUid = '';
+      try { selfUid = String(api.getCurrentUserID?.() || ''); } catch { selfUid = ''; }
+      if (selfUid) lines.push('• حساب البوت: ' + selfUid);
+      const locked = guard.listLocked(threadID);
+      lines.push('• المثبّتون في هذه المجموعة: ' + locked.length);
+      if (selfUid && locked.some(target => target.uid === selfUid)) {
+        lines.push('⚠️ حساب البوت نفسه مثبّت — لا يستطيع إضافة نفسه إذا خرج!');
+      }
+      try {
+        const info = await new Promise((resolve, reject) => {
+          const timer = setTimeout(() => reject(new Error('انتهت المهلة')), 12000);
+          try {
+            api.getThreadInfo(threadID, (error, value) => {
+              clearTimeout(timer);
+              error ? reject(error instanceof Error ? error : new Error(String(error))) : resolve(value);
+            });
+          } catch (error) { clearTimeout(timer); reject(error); }
+        });
+        const participants = Array.isArray(info?.participantIDs) ? info.participantIDs.map(String) : [];
+        if (participants.length) lines.push('• عدد الأعضاء: ' + participants.length);
+        const admins = (info?.adminIDs || []).map(entry => String(entry?.uid || entry));
+        if (selfUid && admins.length) {
+          lines.push('• البوت أدمن في المجموعة: ' + (admins.includes(selfUid) ? 'نعم ✅' : 'لا ❌ (قد تفشل الإضافة)'));
+        }
+        if (participants.length) {
+          const outside = locked.filter(target => !participants.includes(target.uid)).map(target => target.uid);
+          if (outside.length) lines.push('• مثبّتون خارج المجموعة الآن: ' + outside.join(', '));
+        }
+      } catch (error) {
+        lines.push('• تعذّر قراءة معلومات المجموعة: ' + String(error?.message || error).slice(0, 90));
+      }
+      lines.push('', 'الأوامر: اضافة | حذف | قائمة | مسح | حالة | فحص');
+      return reply(lines.join('\n'));
+    }
+
     if (['مسح', 'تفريغ', 'clear'].includes(sub)) {
       const count = guard.clearThread(threadID);
       return reply('🧹 أُزيل تثبيت ' + count + ' عضو من هذه المجموعة.');

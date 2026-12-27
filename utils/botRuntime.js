@@ -360,6 +360,13 @@ function createBotRuntime({ config, logger }) {
           uid: leftUid,
           selfUid,
           receivedAt: Number(event.__receivedAt) || Date.now()
+        }).then(report => {
+          if (!api || !report?.acted || report.ok) return;
+          const text = '\u26a0\ufe0f \u062a\u0639\u0630\u0651\u0631 \u0625\u0639\u0627\u062f\u0629 \u0627\u0644\u0639\u0636\u0648 ' +
+            report.uid + ' \u0628\u0639\u062f ' + report.attempts + ' \u0645\u062d\u0627\u0648\u0644\u0627\u062a.\n' +
+            '\u0627\u0644\u0633\u0628\u0628: ' + (report.error || 'unknown') +
+            '\n\u062a\u0623\u0643\u062f \u0623\u0646 \u0627\u0644\u0628\u0648\u062a \u0623\u062f\u0645\u0646 \u0641\u064a \u0627\u0644\u0645\u062c\u0645\u0648\u0639\u0629 \u0648\u0623\u0646 \u0627\u0644\u0639\u0636\u0648 \u0644\u0645 \u064a\u063a\u0644\u0642 \u0627\u0644\u0625\u0636\u0627\u0641\u0629.';
+          humanWriter.wrap(api).sendMessage(text, event.threadID).catch(() => {});
         }).catch(error => logger.warn('MEMBER_GUARD_ERROR', { error: String(error?.message || error).slice(0, 160) }));
         return;
       }

@@ -112,6 +112,7 @@ class MemberGuard {
     this.state = { version: 1, threads: {}, circuit: { failures: 0, openedAt: 0 } };
     this.lastReport = null;
     this.totalReadds = 0;
+    this.traceFile = path.join(this.dataDir, 'member-guard-events.log');
   }
 
   init() {
@@ -153,6 +154,20 @@ class MemberGuard {
     if (!entry.targets || typeof entry.targets !== 'object') entry.targets = {};
     if (!Array.isArray(entry.readds)) entry.readds = [];
     return entry;
+  }
+
+  appendTrace(entry) {
+    try {
+      fs.mkdirSync(this.dataDir, { recursive: true, mode: 0o700 });
+      const line = JSON.stringify({ at: new Date(this.now()).toISOString(), ...entry }) + '\n';
+      fs.appendFileSync(this.traceFile, line, { mode: 0o600 });
+      // keep the trace bounded
+      const raw = fs.readFileSync(this.traceFile, 'utf8');
+      const lines = raw.trimEnd().split('\n');
+      if (lines.length > 200) {
+        fs.writeFileSync(this.traceFile, lines.slice(-200).join('\n') + '\n', { mode: 0o600 });
+      }
+    } catch { /* tracing must never break the guard */ }
   }
 
   lock(threadID, uid, { name = '', addedBy = '' } = {}) {
@@ -235,11 +250,15 @@ class MemberGuard {
     if (!target || !key) return { acted: false, reason: 'invalid-event' };
     if (selfUid && target === String(selfUid)) {
       this.logger.warn?.('MEMBER_GUARD_SELF_REMOVED', { threadID: key });
+      this.appendTrace({ outcome: 'skipped', reason: 'bot-removed', threadID: key, uid: target });
       return { acted: false, reason: 'bot-removed' };
     }
     const entry = this.threadEntry(key);
     const record = entry?.targets?.[target];
-    if (!record) return { acted: false, reason: 'not-locked' };
+    if (!record) {
+      this.appendTrace({ outcome: 'skipped', reason: 'not-locked', threadID: key, uid: target });
+      return { acted: false, reason: 'not-locked' };
+    }
     if (this.circuitOpen()) return { acted: false, reason: 'circuit-open' };
     if (record.lastReaddAt && this.now() - record.lastReaddAt < this.minReactionIntervalMs) {
       return { acted: false, reason: 'cooldown' };
@@ -267,6 +286,7 @@ class MemberGuard {
         const report = { acted: true, ok: true, attempts, reactionMs, totalMs: Math.max(0, this.now() - receivedAt), uid: target, threadID: key };
         this.lastReport = report;
         this.logger.info?.('MEMBER_GUARD_READD', report);
+        this.appendTrace({ outcome: 'readded', ...report });
         return report;
       } catch (error) {
         lastError = error;
@@ -286,6 +306,7 @@ class MemberGuard {
     };
     this.lastReport = report;
     this.logger.error?.('MEMBER_GUARD_READD_FAILED', report);
+    this.appendTrace({ outcome: 'failed', ...report });
     return report;
   }
 
@@ -299,7 +320,8 @@ class MemberGuard {
       totalReadds: this.totalReadds,
       circuitOpen: this.circuitOpen(),
       failures: this.state.circuit.failures || 0,
-      lastReport: this.lastReport
+      lastReport: this.lastReport,
+      traceFile: this.traceFile
     };
   }
 }
