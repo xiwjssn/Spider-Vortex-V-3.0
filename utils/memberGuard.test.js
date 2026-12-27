@@ -222,3 +222,36 @@ test('the thread mode is persisted', () => {
   const reloaded = new MemberGuard({ dataDir: dir, logger: { info() {}, warn() {}, error() {} } }).init();
   assert.strictEqual(reloaded.getMode('904'), 'any');
 });
+
+test('fill mode uses the unsubscribe payload and never queries the thread', async () => {
+  const { guard } = tempGuard();
+  guard.setMode('910', 'any');
+  guard.lock('910', '100012345678');
+  const api = fakeApi();
+  let queried = 0;
+  const receivedAt = Date.now();
+  const report = await guard.handleUnsubscribe({
+    api, threadID: '910', uid: '100099999999', receivedAt,
+    participantIDs: ['100099999999', '100011111111'],
+    getParticipants: async () => { queried += 1; return ['100099999999']; }
+  });
+  assert.strictEqual(queried, 0, 'must not call getThreadInfo on the fast path');
+  assert.strictEqual(report.ok, true);
+  assert.deepStrictEqual(api.calls, [{ uid: '100012345678', threadID: '910' }]);
+  assert.ok(report.reactionMs < 50, 'reaction should be immediate, got ' + report.reactionMs);
+});
+
+test('fill mode falls back to getThreadInfo only when the payload has no list', async () => {
+  const { guard } = tempGuard();
+  guard.setMode('911', 'any');
+  guard.lock('911', '100012345678');
+  const api = fakeApi();
+  let queried = 0;
+  const report = await guard.handleUnsubscribe({
+    api, threadID: '911', uid: '100099999999',
+    getParticipants: async () => { queried += 1; return ['100012345678']; }
+  });
+  assert.strictEqual(queried, 1);
+  assert.strictEqual(report.reason, 'already-inside');
+  assert.strictEqual(api.calls.length, 0);
+});

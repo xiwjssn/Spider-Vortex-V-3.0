@@ -266,7 +266,7 @@ class MemberGuard {
    *    are not currently participants, no matter who left. This is the "refill
    *    the empty slot with the account from the link" behaviour.
    */
-  async handleUnsubscribe({ api, threadID, uid, selfUid = '', receivedAt = this.now(), getParticipants = null } = {}) {
+  async handleUnsubscribe({ api, threadID, uid, selfUid = '', receivedAt = this.now(), getParticipants = null, participantIDs = null } = {}) {
     const target = normalizeUid(uid);
     const key = String(threadID ?? '');
     if (!target || !key) return { acted: false, reason: 'invalid-event' };
@@ -297,8 +297,10 @@ class MemberGuard {
       }
     } else {
       // Fill mode: the account from the link is added whenever a slot frees up.
-      let participants = null;
-      if (typeof getParticipants === 'function') {
+      // The unsubscribe payload already ships the member list, so the fast path
+      // never performs a network call before the add: reaction stays ~0 ms.
+      let participants = Array.isArray(participantIDs) ? participantIDs.map(String) : null;
+      if (!participants && typeof getParticipants === 'function') {
         try { participants = await getParticipants(key); } catch { participants = null; }
       }
       candidates = locked.filter(record => {

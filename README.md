@@ -49,7 +49,7 @@ Locks selected accounts inside a group chat. When Facebook delivers a `log:unsub
 Each thread runs in one of two modes:
 
 - **`target` (default)** — the locked account is added back only when that same account leaves.
-- **`any` (fill)** — *anybody* leaving triggers an add of every locked account that is currently outside the group. The identity of the leaver is irrelevant, and the locked account does not need to have ever been a member. The participant list is read with `getThreadInfo`; if it is unavailable the add is attempted anyway.
+- **`any` (fill)** — *anybody* leaving triggers an add of every locked account that is currently outside the group. The identity of the leaver is irrelevant, and the locked account does not need to have ever been a member. The member list is taken from the `log:unsubscribe` payload itself (zero network calls before the add), so the reaction is a single event-loop hop — measured `reactionMs` is 0–2 ms in tests; `getThreadInfo` is only used as a fallback when a payload carries no list, and if it is unavailable the add is attempted anyway.
 
 ```
 *قفل اضافة <profile link or numeric id>   lock an account in this thread

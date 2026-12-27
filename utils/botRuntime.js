@@ -374,7 +374,8 @@ function createBotRuntime({ config, logger }) {
           uid: leftUid,
           selfUid,
           receivedAt: Number(event.__receivedAt) || Date.now(),
-          getParticipants: readThreadParticipants
+          getParticipants: readThreadParticipants,
+          participantIDs: Array.isArray(event.participantIDs) ? event.participantIDs.map(String) : null
         }).then(report => {
           if (!api || !report) return;
           if (memberGuard.state?.debug) {
