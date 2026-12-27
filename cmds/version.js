@@ -36,6 +36,36 @@ function commitInfo() {
   return { commit: env ? env.slice(0, 7) : 'unknown', date: '' };
 }
 
+const FP_SKIP_DIRS = new Set(['.git', 'node_modules', 'data', 'coverage', '.cache', 'uploads']);
+const FP_EXT = /\.(js|json|md|html|css|sql|yml|yaml)$/i;
+
+function fingerprintFiles(base, directory = base, files = []) {
+  let entries = [];
+  try { entries = require('node:fs').readdirSync(directory, { withFileTypes: true }); } catch { return files; }
+  for (const entry of entries) {
+    if (FP_SKIP_DIRS.has(entry.name)) continue;
+    const full = require('node:path').join(directory, entry.name);
+    if (entry.isDirectory()) { fingerprintFiles(base, full, files); continue; }
+    if (!entry.isFile() || !FP_EXT.test(entry.name)) continue;
+    files.push(require('node:path').relative(base, full).split(require('node:path').sep).join('/'));
+  }
+  return files;
+}
+
+function fingerprint(base = require('node:path').join(__dirname, '..')) {
+  const fs = require('node:fs');
+  const path = require('node:path');
+  const crypto = require('node:crypto');
+  const list = fingerprintFiles(base).sort();
+  const hash = crypto.createHash('sha1');
+  for (const relative of list) {
+    try {
+      hash.update(relative).update('\0').update(crypto.createHash('sha1').update(fs.readFileSync(path.join(base, relative))).digest('hex')).update('\n');
+    } catch {}
+  }
+  return hash.digest('hex').slice(0, 7);
+}
+
 const CHECKS = [
   { key: 'fill-mode', label: 'وضع التعبئة (أي خروج = إضافة الرابط)', files: ['utils/memberGuard.js'], needles: ['setMode(', 'mode === \'any\''] },
   { key: 'unlock-by-link', label: 'حذف التثبيت بالرابط/الاسم', files: ['cmds/guard.js'], needles: ['resolveUserId(api, rest)'] },
@@ -82,6 +112,7 @@ module.exports = {
   formatUptime,
   formatStamp,
   checks,
+  fingerprint,
   name: 'نسخة',
   aliases: ['version', 'اصدار', 'إصدار', 'build'],
   description: 'يبيّن الكوميت الموجود على السيرفر والميزات المثبتة فعلاً',
@@ -91,7 +122,9 @@ module.exports = {
     const state = event.runtime?.getState?.() || {};
     const results = checks();
     const lines = ['🧾 النسخة على السيرفر'];
-    lines.push('• الكوميت: ' + (info.commit === 'unknown' ? 'غير معروف (ما فيه git)' : info.commit));
+    const print = fingerprint();
+    lines.push('• الكوميت: ' + (info.commit === 'unknown' ? 'غير معروف (السيرفر ما عنده git)' : info.commit));
+    lines.push('• بصمة الملفات: ' + print + ' (تتغير إذا تغيّر أي ملف)');
     if (info.date) lines.push('• تاريخ الكوميت: ' + formatStamp(info.date));
     lines.push('• مدة تشغيل البوت: ' + formatUptime(state.uptimeMs || Date.now() - startedAt));
     lines.push('• Node: ' + process.version);

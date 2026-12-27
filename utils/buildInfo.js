@@ -47,6 +47,36 @@ function detectCommit() {
   return { commit: 'unknown', commitDate: '', source: 'none' };
 }
 
+const FP_SKIP_DIRS = new Set(['.git', 'node_modules', 'data', 'coverage', '.cache', 'uploads']);
+const FP_EXT = /\.(js|json|md|html|css|sql|yml|yaml)$/i;
+
+function fingerprintFiles(base, directory = base, files = []) {
+  let entries = [];
+  try { entries = require('node:fs').readdirSync(directory, { withFileTypes: true }); } catch { return files; }
+  for (const entry of entries) {
+    if (FP_SKIP_DIRS.has(entry.name)) continue;
+    const full = require('node:path').join(directory, entry.name);
+    if (entry.isDirectory()) { fingerprintFiles(base, full, files); continue; }
+    if (!entry.isFile() || !FP_EXT.test(entry.name)) continue;
+    files.push(require('node:path').relative(base, full).split(require('node:path').sep).join('/'));
+  }
+  return files;
+}
+
+function fingerprint(base = require('node:path').join(__dirname, '..')) {
+  const fs = require('node:fs');
+  const path = require('node:path');
+  const crypto = require('node:crypto');
+  const list = fingerprintFiles(base).sort();
+  const hash = crypto.createHash('sha1');
+  for (const relative of list) {
+    try {
+      hash.update(relative).update('\0').update(crypto.createHash('sha1').update(fs.readFileSync(path.join(base, relative))).digest('hex')).update('\n');
+    } catch {}
+  }
+  return hash.digest('hex').slice(0, 7);
+}
+
 const FEATURES = [
   {
     key: 'fill-mode',
@@ -94,6 +124,7 @@ function getBuild() {
     commit: commit.commit,
     commitDate: commit.commitDate,
     commitSource: commit.source,
+    fingerprint: fingerprint(),
     node: process.version,
     startedAt,
     startedAtIso: new Date(startedAt).toISOString(),
@@ -122,6 +153,7 @@ function summary() {
   const build = getBuild();
   return {
     commit: build.commit,
+    fingerprint: build.fingerprint,
     commitDate: build.commitDate,
     commitDateLocal: formatStamp(build.commitDate),
     startedAt: build.startedAt,
@@ -132,4 +164,4 @@ function summary() {
   };
 }
 
-module.exports = { getBuild, features, summary, formatStamp, FEATURES };
+module.exports = { getBuild, features, summary, formatStamp, fingerprint, FEATURES };

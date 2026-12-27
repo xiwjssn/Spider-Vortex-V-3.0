@@ -31,3 +31,11 @@ test('stamps are rendered without throwing', () => {
   assert.strictEqual(command.formatStamp('not-a-date'), '—');
   assert.match(command.formatUptime(90061000), /يوم/);
 });
+
+test('the file fingerprint matches utils/buildInfo and is stable', () => {
+  const buildInfo = require('../utils/buildInfo');
+  const mine = command.fingerprint();
+  assert.match(mine, /^[0-9a-f]{7}$/);
+  assert.strictEqual(mine, buildInfo.getBuild().fingerprint, 'the two implementations must agree');
+  assert.strictEqual(mine, command.fingerprint(), 'fingerprint must be deterministic');
+});
