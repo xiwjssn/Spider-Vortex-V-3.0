@@ -361,7 +361,21 @@ function createBotRuntime({ config, logger }) {
           selfUid,
           receivedAt: Number(event.__receivedAt) || Date.now()
         }).then(report => {
-          if (!api || !report?.acted || report.ok) return;
+          if (!api || !report) return;
+          if (report.reason === 'bot-removed') {
+            // The bot itself was removed from the thread: it can no longer act there,
+            // so tell the owner privately instead of failing silently.
+            const ownerId = String((config.ownerIDs || [config.ownerID] || []).filter(Boolean)[0] || '');
+            if (ownerId) {
+              humanWriter.wrap(api).sendMessage(
+                '\u26a0\ufe0f \u062a\u0645\u062a \u0625\u0632\u0627\u0644\u0629 \u062d\u0633\u0627\u0628 \u0627\u0644\u0628\u0648\u062a \u0645\u0646 \u0627\u0644\u0645\u062c\u0645\u0648\u0639\u0629 ' +
+                String(event.threadID) + '. \u0644\u0627 \u0623\u0633\u062a\u0637\u064a\u0639 \u0625\u0639\u0627\u062f\u0629 \u0627\u0644\u0623\u0639\u0636\u0627\u0621 \u062d\u062a\u0649 \u0623\u0639\u0648\u062f \u0625\u0644\u064a\u0647\u0627.',
+                ownerId
+              ).catch(() => {});
+            }
+            return;
+          }
+          if (!report.acted || report.ok) return;
           const text = '\u26a0\ufe0f \u062a\u0639\u0630\u0651\u0631 \u0625\u0639\u0627\u062f\u0629 \u0627\u0644\u0639\u0636\u0648 ' +
             report.uid + ' \u0628\u0639\u062f ' + report.attempts + ' \u0645\u062d\u0627\u0648\u0644\u0627\u062a.\n' +
             '\u0627\u0644\u0633\u0628\u0628: ' + (report.error || 'unknown') +
