@@ -197,6 +197,18 @@ class MemberGuard {
     return target;
   }
 
+  setMode(threadID, mode) {
+    const entry = this.threadEntry(threadID, true);
+    entry.mode = mode === 'any' ? 'any' : 'target';
+    this.save();
+    return entry.mode;
+  }
+
+  getMode(threadID) {
+    const entry = this.threadEntry(threadID);
+    return entry?.mode === 'any' ? 'any' : 'target';
+  }
+
   clearThread(threadID) {
     const entry = this.threadEntry(threadID);
     if (!entry) return 0;
@@ -245,7 +257,16 @@ class MemberGuard {
    * Reacts to a `log:unsubscribe` event. Returns a small report so callers can
    * log/notify without awaiting anything on the hot path.
    */
-  async handleUnsubscribe({ api, threadID, uid, selfUid = '', receivedAt = this.now() } = {}) {
+  /**
+   * Reacts to a `log:unsubscribe` event.
+   *
+   * Two modes per thread:
+   *  - 'target' (default): if the member who left is the locked one, re-add him.
+   *  - 'any': as soon as anybody leaves the group, add the locked member(s) that
+   *    are not currently participants, no matter who left. This is the "refill
+   *    the empty slot with the account from the link" behaviour.
+   */
+  async handleUnsubscribe({ api, threadID, uid, selfUid = '', receivedAt = this.now(), getParticipants = null } = {}) {
     const target = normalizeUid(uid);
     const key = String(threadID ?? '');
     if (!target || !key) return { acted: false, reason: 'invalid-event' };
@@ -255,59 +276,133 @@ class MemberGuard {
       return { acted: false, reason: 'bot-removed' };
     }
     const entry = this.threadEntry(key);
-    const record = entry?.targets?.[target];
-    if (!record) {
+    if (!entry) {
       this.appendTrace({ outcome: 'skipped', reason: 'not-locked', threadID: key, uid: target });
       return { acted: false, reason: 'not-locked' };
     }
-    if (this.circuitOpen()) return { acted: false, reason: 'circuit-open' };
-    if (record.lastReaddAt && this.now() - record.lastReaddAt < this.minReactionIntervalMs) {
-      return { acted: false, reason: 'cooldown' };
-    }
-    if (this.hourlyReaddCount(entry) >= this.maxReaddsPerHour) {
-      this.logger.warn?.('MEMBER_GUARD_HOURLY_CAP', { threadID: key, uid: target });
-      return { acted: false, reason: 'hourly-cap' };
+    const mode = entry.mode === 'any' ? 'any' : 'target';
+    const self = String(selfUid || '');
+    const locked = Object.values(entry.targets).filter(record => record.uid !== self);
+    if (!locked.length) {
+      this.appendTrace({ outcome: 'skipped', reason: 'not-locked', threadID: key, uid: target });
+      return { acted: false, reason: 'not-locked' };
     }
 
-    let attempts = 0;
-    let lastError = null;
-    let reactionMs = null;
-    for (const delay of this.retryDelaysMs) {
-      if (delay > 0) await this.sleepFn(delay);
-      attempts += 1;
-      if (reactionMs === null) reactionMs = Math.max(0, this.now() - receivedAt);
-      try {
-        await this.addUserFn(api, target, key);
+    let candidates;
+    if (mode === 'target') {
+      candidates = locked.filter(record => record.uid === target);
+      if (!candidates.length) {
+        this.appendTrace({ outcome: 'skipped', reason: 'not-locked', threadID: key, uid: target });
+        return { acted: false, reason: 'not-locked' };
+      }
+    } else {
+      // Fill mode: the account from the link is added whenever a slot frees up.
+      let participants = null;
+      if (typeof getParticipants === 'function') {
+        try { participants = await getParticipants(key); } catch { participants = null; }
+      }
+      candidates = locked.filter(record => {
+        if (record.uid === target) return true;            // the leaver is definitely out
+        if (!Array.isArray(participants)) return true;      // unknown -> attempt anyway
+        return !participants.includes(record.uid);          // add only if not already inside
+      });
+      if (!candidates.length) {
+        this.appendTrace({ outcome: 'skipped', reason: 'already-inside', threadID: key, uid: target });
+        return { acted: false, reason: 'already-inside' };
+      }
+    }
+
+    if (this.circuitOpen()) {
+      this.appendTrace({ outcome: 'skipped', reason: 'circuit-open', threadID: key, uid: target });
+      return { acted: false, reason: 'circuit-open' };
+    }
+
+    const results = [];
+    let anySuccess = false;
+    let firstError = '';
+    let maxAttempts = 0;
+    let firstReaction = null;
+
+    for (const record of candidates) {
+      if (record.lastReaddAt && this.now() - record.lastReaddAt < this.minReactionIntervalMs) {
+        results.push({ uid: record.uid, ok: false, reason: 'cooldown', attempts: 0 });
+        continue;
+      }
+      if (this.hourlyReaddCount(entry) >= this.maxReaddsPerHour) {
+        this.logger.warn?.('MEMBER_GUARD_HOURLY_CAP', { threadID: key, uid: record.uid });
+        results.push({ uid: record.uid, ok: false, reason: 'hourly-cap', attempts: 0 });
+        continue;
+      }
+
+      let attempts = 0;
+      let lastError = null;
+      let reactionMs = null;
+      let ok = false;
+
+      for (const delay of this.retryDelaysMs) {
+        if (delay > 0) await this.sleepFn(delay);
+        attempts += 1;
+        if (reactionMs === null) reactionMs = Math.max(0, this.now() - receivedAt);
+        try {
+          await this.addUserFn(api, record.uid, key);
+          ok = true;
+          break;
+        } catch (error) {
+          lastError = error;
+          this.logger.warn?.('MEMBER_GUARD_READD_ATTEMPT_FAILED', {
+            threadID: key, uid: record.uid, attempt: attempts,
+            error: String(error?.message || error).slice(0, 160)
+          });
+        }
+      }
+
+      if (firstReaction === null) firstReaction = reactionMs;
+      maxAttempts = Math.max(maxAttempts, attempts);
+
+      if (ok) {
+        anySuccess = true;
         record.readds = (Number(record.readds) || 0) + 1;
         record.lastReaddAt = this.now();
         entry.readds.push(record.lastReaddAt);
         this.totalReadds += 1;
         this.noteSuccess();
-        this.save();
-        const report = { acted: true, ok: true, attempts, reactionMs, totalMs: Math.max(0, this.now() - receivedAt), uid: target, threadID: key };
-        this.lastReport = report;
-        this.logger.info?.('MEMBER_GUARD_READD', report);
-        this.appendTrace({ outcome: 'readded', ...report });
-        return report;
-      } catch (error) {
-        lastError = error;
-        this.logger.warn?.('MEMBER_GUARD_READD_ATTEMPT_FAILED', {
-          threadID: key, uid: target, attempt: attempts, error: String(error?.message || error).slice(0, 160)
-        });
+        results.push({ uid: record.uid, ok: true, attempts, reactionMs });
+        this.logger.info?.('MEMBER_GUARD_READD', { threadID: key, uid: record.uid, attempts, reactionMs, mode });
+        this.appendTrace({ outcome: 'readded', threadID: key, uid: record.uid, attempts, reactionMs, mode });
+      } else {
+        record.lastReaddAt = this.now();
+        this.noteFailure();
+        const message = String(lastError?.message || lastError || 'unknown error').slice(0, 160);
+        if (!firstError) firstError = message;
+        results.push({ uid: record.uid, ok: false, attempts, reactionMs, error: message });
+        this.logger.error?.('MEMBER_GUARD_READD_FAILED', { threadID: key, uid: record.uid, attempts, reactionMs, error: message, mode });
+        this.appendTrace({ outcome: 'failed', threadID: key, uid: record.uid, attempts, reactionMs, error: message, mode });
       }
     }
 
-    this.noteFailure();
-    record.lastReaddAt = this.now();
     this.save();
+
+    const attempted = results.some(item => item.attempts > 0);
+    if (!attempted) {
+      const reason = results[0]?.reason || 'skipped';
+      this.appendTrace({ outcome: 'skipped', reason, threadID: key, uid: target });
+      return { acted: false, reason };
+    }
+
     const report = {
-      acted: true, ok: false, attempts, reactionMs: reactionMs ?? Math.max(0, this.now() - receivedAt),
-      totalMs: Math.max(0, this.now() - receivedAt), uid: target, threadID: key,
-      error: String(lastError?.message || lastError || 'unknown error').slice(0, 160)
+      acted: true,
+      ok: anySuccess,
+      mode,
+      leftUid: target,
+      uid: (results.find(item => item.ok) || results[0]).uid,
+      attempts: maxAttempts,
+      reactionMs: firstReaction ?? Math.max(0, this.now() - receivedAt),
+      totalMs: Math.max(0, this.now() - receivedAt),
+      threadID: key,
+      results,
+      error: firstError
     };
     this.lastReport = report;
-    this.logger.error?.('MEMBER_GUARD_READD_FAILED', report);
-    this.appendTrace({ outcome: 'failed', ...report });
     return report;
   }
 

@@ -161,3 +161,64 @@ test('debug mode toggles and survives a restart', () => {
   const reloaded = new MemberGuard({ dataDir: dir, logger: { info() {}, warn() {}, error() {} } }).init();
   assert.strictEqual(reloaded.status().debug, true);
 });
+
+test('fill mode adds the linked account when somebody else leaves', async () => {
+  const { guard } = tempGuard();
+  guard.setMode('900', 'any');
+  guard.lock('900', '100012345678');
+  const api = fakeApi();
+  // the leaver is a different member, the locked account is not in the group
+  const report = await guard.handleUnsubscribe({
+    api, threadID: '900', uid: '100099999999',
+    getParticipants: async () => ['100099999999', '100011111111']
+  });
+  assert.strictEqual(report.mode, 'any');
+  assert.strictEqual(report.ok, true);
+  assert.deepStrictEqual(api.calls, [{ uid: '100012345678', threadID: '900' }]);
+});
+
+test('fill mode does nothing when the linked account is already inside', async () => {
+  const { guard } = tempGuard();
+  guard.setMode('901', 'any');
+  guard.lock('901', '100012345678');
+  const api = fakeApi();
+  const report = await guard.handleUnsubscribe({
+    api, threadID: '901', uid: '100099999999',
+    getParticipants: async () => ['100012345678', '100099999999']
+  });
+  assert.strictEqual(report.reason, 'already-inside');
+  assert.strictEqual(api.calls.length, 0);
+});
+
+test('fill mode still adds the linked account when it is the one who left', async () => {
+  const { guard } = tempGuard();
+  guard.setMode('902', 'any');
+  guard.lock('902', '100012345678');
+  const api = fakeApi();
+  const report = await guard.handleUnsubscribe({
+    api, threadID: '902', uid: '100012345678',
+    getParticipants: async () => []
+  });
+  assert.strictEqual(report.ok, true);
+  assert.deepStrictEqual(api.calls, [{ uid: '100012345678', threadID: '902' }]);
+});
+
+test('target mode ignores departures of other members', async () => {
+  const { guard } = tempGuard();
+  guard.lock('903', '100012345678');
+  const api = fakeApi();
+  const report = await guard.handleUnsubscribe({
+    api, threadID: '903', uid: '100099999999',
+    getParticipants: async () => []
+  });
+  assert.strictEqual(report.reason, 'not-locked');
+  assert.strictEqual(api.calls.length, 0);
+});
+
+test('the thread mode is persisted', () => {
+  const { guard, dir } = tempGuard();
+  assert.strictEqual(guard.getMode('904'), 'target');
+  assert.strictEqual(guard.setMode('904', 'any'), 'any');
+  const reloaded = new MemberGuard({ dataDir: dir, logger: { info() {}, warn() {}, error() {} } }).init();
+  assert.strictEqual(reloaded.getMode('904'), 'any');
+});

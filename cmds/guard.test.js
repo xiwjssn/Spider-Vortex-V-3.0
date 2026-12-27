@@ -98,3 +98,12 @@ test('locking then a departure triggers the re-add end to end', async () => {
   assert.strictEqual(report.ok, true);
   assert.deepStrictEqual(calls, [{ uid: '100012345678', threadID: '777' }]);
 });
+
+test('*قفل وضع switches this thread to fill mode', async () => {
+  const { guard, api, sent, event } = harness();
+  await command.execute(api, event(['وضع', 'الكل']));
+  assert.strictEqual(guard.getMode('777'), 'any');
+  assert.match(sent[0], /تعبئة/);
+  await command.execute(api, event(['وضع', 'الخروج']));
+  assert.strictEqual(guard.getMode('777'), 'target');
+});

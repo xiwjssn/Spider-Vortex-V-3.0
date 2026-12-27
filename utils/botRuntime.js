@@ -60,6 +60,19 @@ function createBotRuntime({ config, logger }) {
       }
     }
   });
+  async function readThreadParticipants(threadID) {
+    if (!api || typeof api.getThreadInfo !== 'function') throw new Error('getThreadInfo unavailable');
+    const info = await new Promise((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error('thread-info-timeout')), 12000);
+      try {
+        api.getThreadInfo(String(threadID), (error, value) => {
+          clearTimeout(timer);
+          error ? reject(error instanceof Error ? error : new Error(String(error))) : resolve(value);
+        });
+      } catch (error) { clearTimeout(timer); reject(error); }
+    });
+    return Array.isArray(info?.participantIDs) ? info.participantIDs.map(String) : [];
+  }
   const memberGuard = new MemberGuard({ dataDir: config.dataDir, logger });
   try { memberGuard.init(); } catch (error) {
     logger.warn('MEMBER_GUARD_INIT_FAILED', { error: String(error?.message || error).slice(0, 160) });
@@ -359,14 +372,19 @@ function createBotRuntime({ config, logger }) {
           threadID: event.threadID,
           uid: leftUid,
           selfUid,
-          receivedAt: Number(event.__receivedAt) || Date.now()
+          receivedAt: Number(event.__receivedAt) || Date.now(),
+          getParticipants: readThreadParticipants
         }).then(report => {
           if (!api || !report) return;
           if (memberGuard.state?.debug) {
-            const locked = report.reason === 'not-locked' ? 'غير مثبّت' : 'مثبّت';
+            const detail = report.results
+              ? report.results.map(item => item.uid + ':' + (item.ok ? 'ok' : (item.error || item.reason || 'fail'))).join(' | ')
+              : String(report.reason || '');
             humanWriter.wrap(api).sendMessage(
-              '\ud83d\udd0d \u062d\u062f\u062b \u062e\u0631\u0648\u062c: ' + String(leftUid) + ' \u2014 ' + locked +
-              ' \u2014 \u0627\u0644\u0646\u062a\u064a\u062c\u0629: ' + String(report.reason || (report.ok ? 'readded' : 'failed')),
+              '\ud83d\udd0d \u062e\u0631\u0648\u062c: ' + String(leftUid) +
+              ' \u2014 \u0627\u0644\u0648\u0636\u0639: ' + String(report.mode || 'target') +
+              ' \u2014 \u0627\u0644\u0646\u062a\u064a\u062c\u0629: ' + (report.reason ? String(report.reason) : (report.ok ? 'ok' : 'fail')) +
+              (detail ? ' \u2014 ' + detail.slice(0, 200) : ''),
               event.threadID
             ).catch(() => {});
           }
@@ -384,7 +402,7 @@ function createBotRuntime({ config, logger }) {
             return;
           }
           if (!report.acted || report.ok) return;
-          const text = '\u26a0\ufe0f \u062a\u0639\u0630\u0651\u0631 \u0625\u0639\u0627\u062f\u0629 \u0627\u0644\u0639\u0636\u0648 ' +
+          const text = '\u26a0\ufe0f \u062a\u0639\u0630\u0651\u0631\u062a \u0625\u0636\u0627\u0641\u0629 ' +
             report.uid + ' \u0628\u0639\u062f ' + report.attempts + ' \u0645\u062d\u0627\u0648\u0644\u0627\u062a.\n' +
             '\u0627\u0644\u0633\u0628\u0628: ' + (report.error || 'unknown') +
             '\n\u062a\u0623\u0643\u062f \u0623\u0646 \u0627\u0644\u0628\u0648\u062a \u0623\u062f\u0645\u0646 \u0641\u064a \u0627\u0644\u0645\u062c\u0645\u0648\u0639\u0629 \u0648\u0623\u0646 \u0627\u0644\u0639\u0636\u0648 \u0644\u0645 \u064a\u063a\u0644\u0642 \u0627\u0644\u0625\u0636\u0627\u0641\u0629.';

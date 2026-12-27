@@ -38,21 +38,31 @@ Runtime data is stored in the project's `data/` directory. For persistence on Ra
 ## Commands
 Commands live in `cmds/` and export `name`, `aliases`, `description`, `execute(api, event)` and optionally `adminOnly`. Prefix examples: `*ping`, `*help`, `*info`, `*uptime`, `*uid`, `*admin`, `*groups` (Arabic alias `*غروبات`), `*kick`, `*reload`. The Owner can run `*غروبات` to review group chats in message requests, Other/possibly spam, and accepted Inbox. Reply with `1`, `2`, or `3` to choose a folder, then a group number, then `1` to accept/confirm or `2` to cancel. Accepting a request moves it to Inbox and sends `𝑹𝑶𝑪𝑲𝑬𝑻 🚀` to the selected group; this command is owner-only and limits the displayed list to 30 groups from the first 100 threads returned by Messenger. The owner or a configured bot admin can also reply to a message containing an image and run `*تغييرالصورة` (aliases: `*تغييرالصوره`, `*صورةالحساب`, `*صورهالحساب`) to set the account profile picture to that image. This command uses the dashboard-configured prefix, accepts supported image types up to 8 MB, and only fetches images from Facebook image hosts. `*قفل` locks members into a thread and re-adds them the moment they leave, `*admin` lets bot admins view the separate Owner and regular Admin lists; Owners can add/remove regular Admin IDs. The dashboard Admins section stores up to 3 Owners and 20 regular Admins separately in persistent settings. Owners have full bot-command privileges; regular Admins have ordinary admin privileges. Dashboard login roles remain password-based. The `uptime` command (aliases: `up`, `مدة`, `مدة_التشغيل`) shows how long the current bot process has been running. Command output uses paced sending, suppresses repeated outgoing content within a short window, and uses conservative outbound limits (up to 8 sends per minute, with at least 5 seconds between sends to the same conversation). Outbound protection now opens a 30-minute circuit breaker immediately when rate-limit/restriction-like send errors are detected, stops all repeating-message tasks, and blocks outgoing sends during the pause. Two consecutive generic send failures within two minutes also open the circuit breaker. Authentication/checkpoint-like send errors pause sending until a fresh AppState is saved and stop automatic reconnect retries. The Security dashboard displays the current protection state. Duplicate delivery of the same incoming command message ID is ignored. These safeguards reduce accidental spam and runaway retries but cannot guarantee that Messenger will not restrict or block an account, and they do not bypass platform limits. The dashboard also displays live FCA/session health and shows a reauthentication warning when login/checkpoint errors are detected. In that case automatic reconnect retries pause to avoid repeatedly submitting an invalid session; save a fresh AppState from the account owner and connect again. Ordinary connection losses use delayed backoff retries. The green Facebook online indicator is controlled by Facebook and is not guaranteed by a connected bot session. 
 
-### Member guard (`*قفل`) — instant re-add
+### Member guard (`*قفل`) — instant re-add / auto-fill
 
-Locks selected accounts inside a group chat. When Facebook delivers a `log:unsubscribe` event for a locked member, `utils/memberGuard.js` reacts on the event itself — no queue, no typing delay, no message pacing — and calls `addUserToGroup` immediately, retrying at 0 / 0.7 / 2 / 5 seconds.
+Locks selected accounts inside a group chat. When Facebook delivers a `log:unsubscribe` event, `utils/memberGuard.js` reacts on the event itself — no queue, no typing delay, no message pacing — and calls `addUserToGroup` immediately, retrying at 0 / 0.7 / 2 / 5 seconds.
+
+Each thread runs in one of two modes:
+
+- **`target` (default)** — the locked account is added back only when that same account leaves.
+- **`any` (fill)** — *anybody* leaving triggers an add of every locked account that is currently outside the group. The identity of the leaver is irrelevant, and the locked account does not need to have ever been a member. The participant list is read with `getThreadInfo`; if it is unavailable the add is attempted anyway.
 
 ```
-*قفل اضافة <profile link or numeric id>   lock a member in this thread
+*قفل اضافة <profile link or numeric id>   lock an account in this thread
+*قفل وضع الكل                             fill mode: any departure adds the locked account
+*قفل وضع الخروج                           default mode: only re-add when it leaves itself
+*قفل وضع                                  show this thread's mode
 *قفل حذف <id>                             unlock
 *قفل قائمة                                list locked members
 *قفل مسح                                  clear this thread
-*قفل حالة                                 guard status + last reaction time
+*قفل حالة                                 guard status, mode, last reaction time
 ```
 
 Locks are stored per thread in `data/member-guard.json` and survive restarts. Owner/Admin only (`adminOnly`). Profile links (`profile.php?id=`, `/username`, `m.me/...`) are accepted; usernames are resolved with `getUserID`.
 
 Safety rails, because repeated forced adds are exactly what Facebook treats as abuse: a 15 s per-target cooldown, a cap of 6 re-adds per thread per hour, and a circuit breaker that pauses the guard for 10 minutes after 3 consecutive failures. Every attempt is logged as `MEMBER_GUARD_READD` with the measured `reactionMs`.
+
+In fill mode the guard turns every departure into an add attempt, which is precisely the pattern Facebook watches: keep the group genuinely active, do not point a link at an existing member who will stay, and stop the guard with `*قفل حذف` / `*قفل مسح` if the group becomes unstable.
 
 **Honest limits:** the reaction time measured by the bot is the time from MQTT delivery to the add call (typically tens of milliseconds). The end-to-end time also includes Facebook's own event delivery and its processing of the add request, which the bot cannot control, and Facebook may silently ignore an add or restrict the acting account. This command does not bypass any platform limit.
 

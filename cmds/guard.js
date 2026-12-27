@@ -73,11 +73,15 @@ module.exports = {
         const resolved = mentionUid ? { uid: mentionUid, how: 'mention' } : await resolveUserId(api, rest);
         const record = guard.lock(threadID, resolved.uid, { addedBy: String(event.senderID || '') });
         const total = guard.listLocked(threadID).length;
+        const mode = guard.getMode(threadID);
         return reply('🔒 تم تثبيت العضو\n' +
           '• الآيدي: ' + record.uid + '\n' +
           '• الطريقة: ' + resolved.how + '\n' +
-          '• المثبّتون في هذه المجموعة: ' + total + '\n\n' +
-          'سيُعاد فوراً إلى المجموعة عند خروجه أو إزاحته.');
+          '• المثبّتون في هذه المجموعة: ' + total + '\n' +
+          '• الوضع: ' + (mode === 'any' ? 'تعبئة — يُضاف عند خروج أي عضو' : 'حسب الخروج — يُعاد عند خروجه هو') + '\n\n' +
+          (mode === 'any'
+            ? 'سيُضاف هذا الحساب فور خروج أي عضو من المجموعة (لا يشترط أن يكون هو الخارج).'
+            : 'سيُعاد فوراً إلى المجموعة عند خروجه أو إزاحته.'));
       } catch (error) {
         return reply('❌ فشل التثبيت: ' + String(error?.message || error).slice(0, 160));
       }
@@ -97,6 +101,21 @@ module.exports = {
         (index + 1) + '. ' + target.uid + (target.name ? ' — ' + target.name : '') +
         ' (إعادات: ' + (target.readds || 0) + ')');
       return reply('🔒 الأعضاء المثبّتون (' + targets.length + '):\n' + lines.join('\n'));
+    }
+
+    if (['وضع', 'mode'].includes(sub)) {
+      const value = String(args[0] || '').toLowerCase();
+      const any = ['الكل', 'كل', 'any', 'تعبئة', 'تعبئه', 'fill'].includes(value);
+      const only = ['الخروج', 'الخروج', 'خروج', 'target', 'reactive', 'الشخص'].includes(value);
+      if (!any && !only) {
+        const current = guard.getMode(threadID);
+        return reply('⚙️ الوضع الحالي: ' + (current === 'any' ? 'تعبئة — عند خروج أي عضو يُضاف حساب الرابط' : 'حسب الخروج — يُعاد العضو المثبّت فقط إذا خرج هو') +
+          '\n\n• *قفل وضع الكل ← تعبئة: أي خروج = إضافة حساب الرابط\n• *قفل وضع الخروج ← الوضع الافتراضي');
+      }
+      const mode = guard.setMode(threadID, any ? 'any' : 'target');
+      return reply(mode === 'any'
+        ? '✅ الوضع: تعبئة (الكل)\nسيُضاف حساب الرابط فور خروج أي عضو من المجموعة، حتى لو لم يكن هو من خرج.'
+        : '✅ الوضع: حسب الخروج\nسيُعاد العضو المثبّت فقط عندما يخرج هو نفسه.');
     }
 
     if (['تشخيص', 'debug'].includes(sub)) {
@@ -196,7 +215,7 @@ module.exports = {
       } catch (error) {
         lines.push('• تعذّر قراءة معلومات المجموعة: ' + String(error?.message || error).slice(0, 90));
       }
-      lines.push('', 'الأوامر: اضافة | حذف | قائمة | اعادة | فحص | تشخيص | حالة');
+      lines.push('', 'الأوامر: اضافة | وضع | حذف | قائمة | اعادة | فحص | تشخيص | حالة');
       return reply(lines.join('\n'));
     }
 
@@ -213,6 +232,7 @@ module.exports = {
       '• المجموعات المفعّلة: ' + status.threads,
       '• الأعضاء المثبّتون كلياً: ' + status.locks,
       '• إعادات ناجحة: ' + status.totalReadds,
+      '• الوضع في هذه المجموعة: ' + (guard.getMode(threadID) === 'any' ? 'تعبئة (أي خروج)' : 'حسب الخروج'),
       '• قاطع الأمان: ' + (status.circuitOpen ? 'مفتوح (إيقاف مؤقت بعد فشل متكرر)' : 'سليم')
     ];
     if (last) {
