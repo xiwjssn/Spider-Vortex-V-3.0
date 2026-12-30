@@ -63,6 +63,14 @@ function resetE2eeDeviceOnAccountChange(appState, { dir = path.join(process.cwd(
   return { changed: false, accountId };
 }
 
+/**
+ * A suppression is fatal only when Meta/local protection actually paused us.
+ * Plain duplicate/rate-limit ticks must let the loop continue next interval.
+ */
+function isFatalRepeatSuppression(reason) {
+  return /pause|platform|circuit|restriction|failure|offline|limit-exhausted/i.test(String(reason || ''));
+}
+
 function createBotRuntime({ config, logger }) {
   const cmdsDir = path.join(__dirname, '..', 'cmds');
   let loaded = loadCommands(cmdsDir, logger);
@@ -238,10 +246,25 @@ function createBotRuntime({ config, logger }) {
       }
       job.sending = true;
       try {
-        const result = await humanWriter.wrap(api).sendMessage(job.messages[job.index++ % job.messages.length], key);
+        const writer = humanWriter.wrap(api);
+        const text = job.messages[job.index++ % job.messages.length];
+        // sendRepeated skips only the duplicate window: the same text is the point.
+        const result = typeof writer.sendRepeated === 'function'
+          ? await writer.sendRepeated(text, key)
+          : await writer.sendMessage(text, key);
         if (result?.suppressed) {
-          stopRepeatingMessage(key);
-          logger.warn('VORTEX_REPEAT_STOPPED_BY_PROTECTION', { threadID: key, reason: result.reason || 'outbound-protection' });
+          const reason = result.reason || 'outbound-protection';
+          if (isFatalRepeatSuppression(reason)) {
+            stopRepeatingMessage(key);
+            logger.warn('VORTEX_REPEAT_STOPPED_BY_PROTECTION', { threadID: key, reason });
+            return;
+          }
+          job.skipped = (job.skipped || 0) + 1;
+          logger.warn('VORTEX_REPEAT_SKIPPED', { threadID: key, reason, skipped: job.skipped, sentCount: job.sentCount });
+          if (job.skipped > 60) {
+            stopRepeatingMessage(key);
+            logger.warn('VORTEX_REPEAT_TOO_MANY_SKIPS', { threadID: key, skipped: job.skipped });
+          }
           return;
         }
         job.sentCount += 1;
@@ -920,4 +943,4 @@ function createBotRuntime({ config, logger }) {
   };
   return runtime;
 }
-module.exports = { createBotRuntime, describeFcaError, accountIdFromAppState, resetE2eeDeviceOnAccountChange };
+module.exports = { createBotRuntime, describeFcaError, accountIdFromAppState, resetE2eeDeviceOnAccountChange, isFatalRepeatSuppression };

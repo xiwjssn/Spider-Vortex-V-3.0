@@ -96,12 +96,20 @@ function createHumanWriter({ logger = console, onSafetyStop = () => {}, ...optio
   function wrap(api) {
     return new Proxy(api, {
       get(target, property) {
+        if (property === 'sendRepeated' && typeof target.sendMessage === 'function') {
+          // Deliberate repeats send the same text on purpose, so the duplicate
+          // window must not block them. Every other guard stays in force.
+          return (message, threadID) => dispatch([message, threadID], { skipDuplicate: true });
+        }
         if (property === 'sendMessage' && typeof target.sendMessage === 'function') {
-          return (...args) => {
+          return (...args) => dispatch(args, { skipDuplicate: false });
+        }
+          function dispatch(rawArgs, { skipDuplicate = false } = {}) {
+            const args = [...rawArgs];
             args[0] = brandMessage(args[0]);
             const threadID = String(args[1] ?? 'unknown');
-            const messageToken = typeof args[2] === 'string' || typeof args[2] === 'number' ? String(args[2]) : contentKey(args[0]);
-            const key = threadID + ':' + messageToken + ':' + contentKey(args[0]);
+            const token = typeof args[2] === 'string' || typeof args[2] === 'number' ? String(args[2]) : contentKey(args[0]);
+            const key = threadID + ':' + token + ':' + contentKey(args[0]);
             const now = Date.now();
             refreshPause(now);
             prune(now);
@@ -109,7 +117,7 @@ function createHumanWriter({ logger = console, onSafetyStop = () => {}, ...optio
               logger.warn?.('OUTBOUND_PAUSED', { threadID, reason: pausedReason, until: Number.isFinite(pausedUntil) ? new Date(pausedUntil).toISOString() : null });
               return Promise.resolve({ suppressed: true, reason: pausedReason || 'temporary-pause' });
             }
-            if (recentMessages.has(key)) {
+            if (!skipDuplicate && recentMessages.has(key)) {
               logger.warn?.('OUTBOUND_DUPLICATE_SUPPRESSED', { threadID });
               return Promise.resolve({ suppressed: true, reason: 'duplicate' });
             }
@@ -152,8 +160,7 @@ function createHumanWriter({ logger = console, onSafetyStop = () => {}, ...optio
             const result = queue.then(send, send);
             queue = result.catch(() => {});
             return result;
-          };
-        }
+          }
         const value = Reflect.get(target, property, target);
         return typeof value === 'function' ? value.bind(target) : value;
       }
