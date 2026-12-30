@@ -30,7 +30,13 @@ class MessengerClient extends EventEmitter {
     super();
     this.opts = opts;
     this.product = opts.product || 'messenger';
-    this.device = opts.device ? (opts.device.jid !== undefined ? opts.device : device.fromJSON(opts.device)) : device.createDevice();
+    // PATCH (VORTEX): a saved device is JSON with base64 keys, but `jid` can also
+    // be null there — checking for `jid` treated raw JSON as a live device, so the
+    // Noise handshake got strings instead of 32-byte Buffers.
+    const isLiveDevice = Boolean(opts.device && Buffer.isBuffer(opts.device?.noiseKeyPair?.private));
+    this.device = opts.device
+      ? (isLiveDevice ? opts.device : device.fromJSON(opts.device))
+      : device.createDevice();
     this.engine = opts.engine || null;
     this.session = null;
     this.transport = null;
