@@ -23,6 +23,18 @@ const BROWSER_HEADERS = {
   Pragma: 'no-cache'
 };
 
+// PATCH (VORTEX): the CAT (crypto auth token) query, kept in sync with
+// mautrix-meta's graphql doc table (MAWCatQuery). Without a real doc_id the
+// GraphQL call always answers without a CAT.
+const CAT_DOC_ID = '29559957360285299';
+const CAT_GRAPHQL_HOSTS = ['https://www.facebook.com/api/graphql/', 'https://www.messenger.com/api/graphql/'];
+const PAGE_HOSTS = [
+  'https://www.facebook.com',
+  'https://www.messenger.com',
+  'https://web.facebook.com',
+  'https://m.facebook.com'
+];
+
 function extractJSON(html, key) {
   const idx = html.indexOf(`"${key}"`);
   if (idx < 0) return null;
@@ -63,24 +75,177 @@ function extractJSON(html, key) {
   return null;
 }
 
-function findInitData(html) {
-  const init = extractJSON(html, 'MessengerWebInitData');
-  if (init) return init;
+function unescapeJsonString(value) {
+  if (typeof value !== 'string') return value;
+  return value.replace(/\\\//g, '/').replace(/\\u0025/gi, '%').replace(/\\u002F/gi, '/');
+}
+
+/**
+ * Pull everything the handshake needs out of a logged-in Facebook/Messenger page.
+ * PATCH (VORTEX): also returns fb_dtsg + lsd, which the CAT GraphQL call requires.
+ */
+// Facebook ships these either as {"Key":{...}} or as ["Key",[],{...}] inside
+// the require() bundle, so look for the token shortly after the key.
+function tokenNear(body, key) {
+  const idx = body.indexOf('"' + key + '"');
+  if (idx < 0) return null;
+  const window = body.slice(idx, idx + 500);
+  const match = window.match(/"token"\s*:\s*"([^"]+)"/);
+  return match ? unescapeJsonString(match[1]) : null;
+}
+
+function extractInit(html) {
+  const body = String(html || '');
+  const init = extractJSON(body, 'MessengerWebInitData') || {};
   const fbid =
-    (html.match(/"USER_ID"\s*:\s*"(\d+)"/) || [])[1] ||
-    (html.match(/"actorID"\s*:\s*"(\d+)"/) || [])[1];
+    init.USER_ID ||
+    (body.match(/"USER_ID"\s*:\s*"?(\d+)"/) || [])[1] ||
+    (body.match(/"actorID"\s*:\s*"?(\d+)"/) || [])[1] ||
+    null;
   const appID =
-    (html.match(/"APP_ID"\s*:\s*"?(\d+)"?/) || [])[1] ||
-    (html.match(/"appID"\s*:\s*(\d+)/) || [])[1];
+    init.APP_ID ||
+    (body.match(/"APP_ID"\s*:\s*"?(\d+)"?/) || [])[1] ||
+    (body.match(/"appID"\s*:\s*"?(\d+)"/) || [])[1] ||
+    null;
   const cat =
-    (html.match(/"crypto_auth_token"\s*:\s*{[^}]*"encrypted_serialized_cat"\s*:\s*"([^"]+)"/) || [])[1] ||
-    (html.match(/"encrypted_serialized_cat"\s*:\s*"([^"]+)"/) || [])[1];
-  if (!fbid && !cat) return null;
+    unescapeJsonString((body.match(/"encrypted_serialized_cat"\s*:\s*"([^"]+)"/) || [])[1]) || null;
+  const expiration = Number((body.match(/"expiration_time_in_seconds"\s*:\s*(\d+)/) || [])[1] || 0);
+  const dtsg = tokenNear(body, 'DTSGInitData') || tokenNear(body, 'dtsg');
+  const lsd = tokenNear(body, 'LSD') || tokenNear(body, 'lsd');
   return {
     fbid: fbid ? Number(fbid) : null,
     appID: appID ? Number(appID) : null,
-    cryptoAuthToken: cat ? { encryptedSerializedCat: cat } : null,
+    cat,
+    expiration,
+    dtsg,
+    lsd
   };
+}
+
+// Facebook's jazoest is "2" followed by the char codes of fb_dtsg.
+function jazoestOf(token) {
+  if (!token) return '';
+  let out = '2';
+  for (const char of String(token)) out += char.charCodeAt(0);
+  return out;
+}
+
+function buildCatForm({ fbid, dtsg, lsd, locale = 'en_US' }) {
+  const form = new URLSearchParams();
+  form.set('av', String(fbid || ''));
+  form.set('__user', String(fbid || ''));
+  form.set('__a', '1');
+  form.set('__req', '2');
+  form.set('__hs', '');
+  form.set('dpr', '1');
+  form.set('__ccg', 'UNKNOWN');
+  form.set('__rev', '');
+  form.set('__s', '');
+  form.set('__hsi', '');
+  form.set('__dyn', '');
+  form.set('__csr', '');
+  form.set('__comet_req', '');
+  form.set('lsd', lsd || '');
+  form.set('fb_dtsg', dtsg || '');
+  form.set('jazoest', jazoestOf(dtsg));
+  form.set('__spin_r', '');
+  form.set('__spin_b', 'trunk');
+  form.set('__spin_t', '');
+  form.set('__jssesw', '1');
+  form.set('fb_api_caller_class', 'RelayModern');
+  form.set('fb_api_req_friendly_name', 'MAWCatQuery');
+  form.set('variables', '{}');
+  form.set('server_timestamps', 'true');
+  form.set('doc_id', CAT_DOC_ID);
+  form.set('locale', locale);
+  return form;
+}
+
+function parseCatResponse(text) {
+  const body = String(text || '').replace(/^\s*for\s*\(;;\);/, '');
+  try {
+    const parsed = JSON.parse(body);
+    const token =
+      parsed?.data?.secure_message_over_wa_cat_query?.encrypted_serialized_cat ||
+      parsed?.data?.secure_message_over_wa_cat_query?.encryptedSerializedCat ||
+      null;
+    const expiration = Number(
+      parsed?.data?.secure_message_over_wa_cat_query?.expiration_time_in_seconds || 0
+    );
+    if (token) return { cat: unescapeJsonString(token), expiration };
+    const error = parsed?.errors?.[0]?.summary || parsed?.error_summary || null;
+    return { cat: null, expiration: 0, error: error ? String(error).slice(0, 160) : null };
+  } catch {
+    const token = (body.match(/"encrypted_serialized_cat"\s*:\s*"([^"]+)"/) || [])[1] || null;
+    return { cat: token ? unescapeJsonString(token) : null, expiration: 0, error: null };
+  }
+}
+
+async function fetchPage(jar, userAgent) {
+  const attempted = [];
+  let best = null;
+  for (const host of PAGE_HOSTS) {
+    try {
+      const res = await fetch(host + '/', {
+        redirect: 'follow',
+        headers: { ...BROWSER_HEADERS, 'User-Agent': userAgent, cookie: cookies.header(jar) }
+      });
+      attempted.push(`${host} -> HTTP ${res.status}`);
+      if (res.status >= 400) continue;
+      const html = await res.text();
+      const init = extractInit(html);
+      if (init.cat) return { init, host, attempted };
+      if (!best && (init.fbid || init.dtsg)) best = { init, host };
+    } catch (error) {
+      attempted.push(`${host} -> ${String(error?.message || error).slice(0, 60)}`);
+    }
+  }
+  if (best) return { ...best, attempted };
+  return { init: null, host: null, attempted };
+}
+
+async function refreshCAT(session) {
+  const jar = session.cookies || {};
+  const fbid = session.fbid || cookies.userId(jar);
+  const dtsg = session.dtsg || null;
+  const lsd = session.lsd || jar.lsd || null;
+  const form = buildCatForm({ fbid, dtsg, lsd });
+  const attempted = [];
+  for (const url of CAT_GRAPHQL_HOSTS) {
+    try {
+      const res = await fetch(url, {
+        method: 'POST',
+        headers: {
+          ...BROWSER_HEADERS,
+          Accept: '*/*',
+          'Content-Type': 'application/x-www-form-urlencoded',
+          'Sec-Fetch-Dest': 'empty',
+          'Sec-Fetch-Mode': 'cors',
+          'Sec-Fetch-Site': 'same-origin',
+          Origin: 'https://www.facebook.com',
+          Referer: 'https://www.facebook.com/',
+          'x-fb-friendly-name': 'MAWCatQuery',
+          'x-fb-lsd': lsd || '',
+          'x-csrftoken': lsd || '',
+          'User-Agent': session.userAgent || DEFAULT_UA,
+          cookie: cookies.header(jar)
+        },
+        body: form.toString()
+      });
+      const text = await res.text();
+      const parsed = parseCatResponse(text);
+      attempted.push(`${url} -> HTTP ${res.status}${parsed.error ? ' ' + parsed.error : ''}`);
+      if (parsed.cat) {
+        session.cat = parsed.cat;
+        if (parsed.expiration) session.catExpiration = parsed.expiration;
+        return session.cat;
+      }
+    } catch (error) {
+      attempted.push(`${url} -> ${String(error?.message || error).slice(0, 60)}`);
+    }
+  }
+  const hint = lsd ? '' : ' • لا يوجد lsd في الصفحة (الجلسة مو جلسة متصفح كاملة)';
+  throw new Error('refreshCAT: no CAT in response. tried: ' + attempted.join(', ') + hint);
 }
 
 async function login(opts = {}) {
@@ -90,66 +255,26 @@ async function login(opts = {}) {
   const ep = endpointsFor(product);
   const userAgent = opts.userAgent || DEFAULT_UA;
 
-  // PATCH (VORTEX): the init-data payload is not always served on messenger.com
-  // for facebook.com sessions, so try the other hosts before giving up.
-  const bases = [...new Set(['https://www.facebook.com', ep.base, 'https://web.facebook.com', 'https://m.facebook.com'])];
-  let init = null;
-  const attempted = [];
-  for (const base of bases) {
-    const res = await fetch(base + '/', {
-      redirect: 'follow',
-      headers: { ...BROWSER_HEADERS, 'User-Agent': userAgent, cookie: cookies.header(jar) },
-    });
-    attempted.push(base + ' -> HTTP ' + res.status);
-    if (res.status >= 400) continue;
-    const html = await res.text();
-    init = findInitData(html);
-    if (init) break;
+  const page = await fetchPage(jar, userAgent);
+  const init = page.init || {};
+  const fbid = init.fbid || init.userID || Number(cookies.userId(jar));
+  if (!fbid) {
+    throw new Error('login: no fbid (tried: ' + (page.attempted || []).join(', ') + ')');
   }
-  if (!init) {
-    throw new Error('login: could not locate init data (cookies invalid or layout changed). tried: ' + attempted.join(', '));
-  }
-
-  const fbid = init.fbid || Number(cookies.userId(jar));
-  const cat =
-    (init.cryptoAuthToken && (init.cryptoAuthToken.encryptedSerializedCat || init.cryptoAuthToken.encrypted_serialized_cat)) || null;
-  if (!fbid) throw new Error('login: no fbid');
 
   const session = {
     product,
     fbid: Number(fbid),
     appId: init.appID || null,
-    cat,
-    catExpiration: (init.cryptoAuthToken && init.cryptoAuthToken.expirationTimeInSeconds) || 0,
+    cat: init.cat || null,
+    catExpiration: init.expiration || 0,
+    dtsg: init.dtsg || null,
+    lsd: init.lsd || jar.lsd || null,
     cookies: jar,
-    userAgent,
+    userAgent
   };
   if (!session.cat) await refreshCAT(session);
   return session;
 }
 
-async function refreshCAT(session) {
-  const ep = endpointsFor(session.product);
-  const res = await fetch(ep.graphql, {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/x-www-form-urlencoded',
-      Accept: '*/*',
-      'Accept-Language': 'en-US,en;q=0.9',
-      Origin: 'https://www.messenger.com',
-      Referer: 'https://www.messenger.com/',
-      'User-Agent': session.userAgent,
-      cookie: cookies.header(session.cookies),
-    },
-    body: new URLSearchParams({ fb_api_req_friendly_name: 'MAWCatQuery', variables: '{}', doc_id: '0' }).toString(),
-  });
-  const body = await res.text();
-  const m = body.match(/"encrypted_serialized_cat"\s*:\s*"([^"]+)"/);
-  if (!m) throw new Error('refreshCAT: no CAT in response');
-  session.cat = m[1];
-  const exp = body.match(/"expiration_time_in_seconds"\s*:\s*(\d+)/);
-  if (exp) session.catExpiration = Number(exp[1]);
-  return session.cat;
-}
-
-module.exports = { login, refreshCAT, DEFAULT_UA, BROWSER_HEADERS };
+module.exports = { login, refreshCAT, DEFAULT_UA, BROWSER_HEADERS, extractInit, buildCatForm, parseCatResponse, jazoestOf, CAT_DOC_ID, PAGE_HOSTS };
