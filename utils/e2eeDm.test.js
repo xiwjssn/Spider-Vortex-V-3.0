@@ -119,3 +119,10 @@ test('the vendored copy alone is enough when npm has nothing installed', () => {
   const client = new lib.MessengerClient({ cookies: 'c_user=1', engine: lib.createWhalibmobEngine() });
   assert.strictEqual(typeof client.login, 'function');
 });
+
+test('the E2EE socket host resolves (web.whatsapp.net has no DNS record)', () => {
+  const { endpointsFor } = require('../vendor/messengerlibmob/lib/messenger/endpoints');
+  const url = endpointsFor('messenger').e2eeWs;
+  assert.strictEqual(url, 'wss://web-chat-e2ee.facebook.com/ws/chat');
+  assert.ok(!url.includes('whatsapp.net'), 'never use the dead whatsapp.net socket host');
+});

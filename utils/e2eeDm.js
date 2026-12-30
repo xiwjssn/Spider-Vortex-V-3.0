@@ -149,6 +149,10 @@ class E2eeDmBridge {
   }
 
   async start(appState) {
+    // Hosts that cannot resolve Meta domains get a DoH fallback before we dial.
+    try {
+      require('./dnsFallback').installDnsFallback({ logger: this.logger });
+    } catch { /* never block the bot on this */ }
     const lib = loadE2eeLibrary(this.loader);
     if (!lib) {
       this.state.available = false;
