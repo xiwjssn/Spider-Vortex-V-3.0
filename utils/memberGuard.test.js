@@ -284,3 +284,12 @@ test('a permanent lock survives and is never consumed', async () => {
   assert.strictEqual(snapshot.threads[0].locks[0].uid, '100012345678');
   assert.ok(snapshot.limits.cooldownMs > 0);
 });
+
+test('mqtt error objects are reported with their code instead of [object Object]', () => {
+  const { describeFcaError } = require('./botRuntime');
+  assert.match(describeFcaError({ error: 1357001, message: 'Not logged in' }), /code=1357001 Not logged in/);
+  assert.match(describeFcaError({ code: 'ECONNRESET' }), /code=ECONNRESET/);
+  assert.strictEqual(describeFcaError('plain message'), 'plain message');
+  assert.strictEqual(describeFcaError(null), 'unknown');
+  assert.ok(describeFcaError({ weird: true }).length > 0);
+});

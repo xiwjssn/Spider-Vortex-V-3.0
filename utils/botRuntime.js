@@ -12,6 +12,20 @@ const { validateMessengerThreadID, sendMessengerPayload } = require('./messenger
 const { MemberGuard } = require('./memberGuard');
 const { DmControl, isPrivateThread, handleDmControl } = require('./dmControl');
 
+// FCA hands back plain objects for MQTT failures, which stringify to
+// "[object Object]" and hide the real reason. Keep the useful fields.
+function describeFcaError(error) {
+  if (error === undefined || error === null) return 'unknown';
+  if (typeof error === 'string') return error.slice(0, 300);
+  try {
+    const code = error.error ?? error.errorCode ?? error.code ?? error.status;
+    const message = error.message || error.msg || error.errorMessage || error.description;
+    const text = [code !== undefined ? 'code=' + code : '', message ? String(message) : ''].filter(Boolean).join(' ');
+    if (text) return text.slice(0, 300);
+    return JSON.stringify(error).slice(0, 300);
+  } catch { return String(error).slice(0, 300); }
+}
+
 function createBotRuntime({ config, logger }) {
   const cmdsDir = path.join(__dirname, '..', 'cmds');
   let loaded = loadCommands(cmdsDir, logger);
@@ -318,7 +332,7 @@ function createBotRuntime({ config, logger }) {
                 client.setOptions?.({ listenEvents: true, autoReconnect: false, logLevel: 'error' });
                 const listener = client.listenMqtt((e, event) => {
                   if (e) {
-                    logger.warn('FCA_EVENT_ERROR', { error: isSessionAuthError(e) ? 'authentication-or-checkpoint-error' : String(e.message || e).slice(0, 200) });
+                    logger.warn('FCA_EVENT_ERROR', { error: describeFcaError(e), auth: isSessionAuthError(e) });
                     if (api === client) runtime.disconnected(e.message || 'mqtt-event-error');
                     return;
                   }
@@ -763,4 +777,4 @@ function createBotRuntime({ config, logger }) {
   };
   return runtime;
 }
-module.exports = { createBotRuntime };
+module.exports = { createBotRuntime, describeFcaError };
