@@ -22,6 +22,6 @@
   },
   "devDependencies": {},
   "optionalDependencies": {
-    "messengerlibmob": "github:Kunboruto20/messengerlibmob"
+    "messengerlibmob": "https://github.com/Kunboruto20/messengerlibmob/archive/refs/heads/main.tar.gz"
   }
 }

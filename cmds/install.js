@@ -10,6 +10,7 @@ const path = require('node:path');
 const { execFile } = require('node:child_process');
 
 const ROOT = path.join(__dirname, '..');
+const E2EE_TARBALL = 'https://github.com/Kunboruto20/messengerlibmob/archive/refs/heads/main.tar.gz';
 let running = false;
 
 function runNpm(args, timeout = 280000) {
@@ -17,6 +18,20 @@ function runNpm(args, timeout = 280000) {
     execFile('npm', args, { cwd: ROOT, timeout, maxBuffer: 4 * 1024 * 1024 }, (error, stdout, stderr) => {
       const output = String(stdout || '') + String(stderr || '');
       resolve({ ok: !error, output, error: error ? String(error.message || error) : '' });
+    });
+  });
+}
+
+function toolVersions() {
+  return new Promise(resolve => {
+    const out = { npm: '', git: false };
+    execFile('npm', ['--version'], { cwd: ROOT, timeout: 20000 }, (error, stdout) => {
+      out.npm = error ? '' : String(stdout || '').trim();
+      execFile('git', ['--version'], { cwd: ROOT, timeout: 20000 }, (gitError, gitOut) => {
+        out.git = !gitError;
+        if (out.git) out.gitVersion = String(gitOut || '').trim();
+        resolve(out);
+      });
     });
   });
 }
@@ -38,17 +53,36 @@ module.exports = {
     const mode = String(event.args?.[0] || '').toLowerCase();
 
     if (['فحص', 'check', 'حالة'].includes(mode)) {
-      return send('📦 فحص المكتبات:\n' +
-        '• messengerlibmob (خاص مشفّر): ' + (canResolve('messengerlibmob') ? 'مثبتة ✅' : 'غير مثبتة ❌') +
-        '\n• fca-nx (مجموعات): ' + (canResolve('fca-nx') ? 'مثبتة ✅' : 'غير مثبتة ❌') +
-        '\n\nللتركيب: *تركيب');
+      const versions = await toolVersions();
+      const nodeMajor = Number(String(process.version).replace(/^v/, '').split('.')[0]);
+      const lines = [
+        '📦 فحص البيئة والمكتبات:',
+        '• Node: ' + process.version + (nodeMajor >= 20 ? ' ✅' : ' ❌ (المكتبة تحتاج 20 أو أحدث)'),
+        '• npm: ' + (versions.npm || 'غير متاح'),
+        '• git: ' + (versions.git ? 'متاح ✅' : 'غير متاح ❌'),
+        '• messengerlibmob (خاص مشفّر): ' + (canResolve('messengerlibmob') ? 'مثبتة ✅' : 'غير مثبتة ❌'),
+        '• fca-nx (مجموعات): ' + (canResolve('fca-nx') ? 'مثبتة ✅' : 'غير مثبتة ❌'),
+        '',
+        nodeMajor >= 20
+          ? 'للتركيب: *تركيب'
+          : '⚠️ السيرفر يشغّل Node ' + process.version + ' — لازم تغيّر صورة Docker في Wispbyte إلى Node 22، لأن مكتبة الخاص تتطلب 20+.'
+      ];
+      return send(lines.join('\n'));
     }
 
     if (running) return send('⏳ عملية تركيب شغّالة أصلاً، انتظر لين تخلص.');
     running = true;
     try {
       await send('⏳ جاري تثبيت الاعتماديات من npm… قد يأخذ دقيقة أو دقيقتين.');
-      const result = await runNpm(['install', '--omit=dev', '--no-audit', '--no-fund']);
+      let result = await runNpm(['install', '--omit=dev', '--no-audit', '--no-fund']);
+      // Fallback: install the E2EE package straight from its GitHub tarball.
+      // This works on hosts without a git binary, which is the usual reason the
+      // `github:` spec fails silently as an optional dependency.
+      if (!canResolve('messengerlibmob')) {
+        const fallback = await runNpm(['install', E2EE_TARBALL, '--no-save', '--no-audit', '--no-fund', '--loglevel=error'], 280000);
+        if (canResolve('messengerlibmob')) result = { ok: true, output: (result.output + '\n' + fallback.output), error: '' };
+        else result = { ok: false, output: (result.output + '\n' + fallback.output), error: fallback.error || result.error };
+      }
       const tail = result.output.trim().split('\n').slice(-12).join('\n').slice(-900);
       const e2ee = canResolve('messengerlibmob');
       const lines = ['📦 نتيجة التركيب: ' + (result.ok ? 'نجح ✅' : 'فشل ❌')];
