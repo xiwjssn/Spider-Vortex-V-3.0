@@ -84,6 +84,45 @@ function loadE2eeLibrary(loader = require) {
   return null;
 }
 
+
+/**
+ * The bot's own FCA session already carries fb_dtsg/lsd, so it can fetch the
+ * crypto auth token even when an anonymous page fetch comes back without it.
+ * Everything here is best-effort: any failure just returns null.
+ */
+function buildCatProvider(coreApi, logger = console) {
+  if (!coreApi || typeof coreApi.httpGet !== 'function') return null;
+  return async function catProvider(session) {
+    try {
+      const { extractInit, buildCatForm, parseCatResponse } = require('../vendor/messengerlibmob/lib/messenger/facebook-login');
+      let dtsg = null;
+      let lsd = null;
+      for (const url of ['https://www.facebook.com/messages', 'https://www.facebook.com/']) {
+        try {
+          const html = String((await coreApi.httpGet(url)) || '');
+          const init = extractInit(html);
+          if (init.cat) return init.cat;
+          if (init.dtsg) { dtsg = init.dtsg; lsd = init.lsd; break; }
+        } catch { /* try the next page */ }
+      }
+      if (!dtsg && typeof coreApi.refreshFb_dtsg === 'function') {
+        const refreshed = await coreApi.refreshFb_dtsg().catch(() => null);
+        dtsg = refreshed?.data?.fb_dtsg || null;
+      }
+      if (!dtsg) return null;
+      const form = Object.fromEntries(buildCatForm({ fbid: session?.fbid, dtsg, lsd: lsd || dtsg }));
+      const body = String((await coreApi.httpPost('https://www.facebook.com/api/graphql/', form)) || '');
+      const parsed = parseCatResponse(body);
+      if (parsed.cat) return parsed.cat;
+      logger.warn?.('E2EE_CAT_EMPTY', { error: parsed.error || 'no cat in bot session response' });
+      return null;
+    } catch (error) {
+      logger.warn?.('E2EE_CAT_FAILED', { error: String(error?.message || error).slice(0, 160) });
+      return null;
+    }
+  };
+}
+
 class E2eeDmBridge {
   constructor({ dataDir, logger = console, loader = require, now = () => Date.now() } = {}) {
     this.dataDir = dataDir;
@@ -148,7 +187,7 @@ class E2eeDmBridge {
     return { ...this.state, threads: this.threads.size };
   }
 
-  async start(appState) {
+  async start(appState, coreApi = null) {
     // Hosts that cannot resolve Meta domains get a DoH fallback before we dial.
     try {
       require('./dnsFallback').installDnsFallback({ logger: this.logger });
@@ -167,9 +206,11 @@ class E2eeDmBridge {
     }
     try {
       const device = this.readDevice();
+      this.catProvider = buildCatProvider(coreApi, this.logger);
       this.client = new lib.MessengerClient({
         cookies,
         ...(device ? { device } : {}),
+        ...(this.catProvider ? { catProvider: this.catProvider } : {}),
         engine: lib.createWhalibmobEngine()
       });
       this.client.on?.('message', raw => {
@@ -185,14 +226,18 @@ class E2eeDmBridge {
         this.logger.warn?.('E2EE_CLIENT_ERROR', { error: this.state.lastError });
         this.emit('error', error);
       });
-      await this.client.login();
+      const withTimeout = (promise, ms, label) => Promise.race([
+        promise,
+        new Promise((resolve, reject) => setTimeout(() => reject(new Error(label + ': انتهت المهلة ' + Math.round(ms / 1000) + 'ث')), ms).unref?.())
+      ]);
+      await withTimeout(Promise.resolve(this.client.login()), 60000, 'login');
       if (!device) {
         await this.client.registerDevice();
         this.state.deviceRegistered = this.persistDevice();
       } else {
         this.state.deviceRegistered = true;
       }
-      await this.client.connect();
+      await withTimeout(Promise.resolve(this.client.connect()), 90000, 'connect');
       this.state.started = true;
       this.state.connected = true;
       this.state.lastError = null;
@@ -253,6 +298,7 @@ function withE2eeDm(coreApi, getBridge, logger = console) {
 
 module.exports = {
   E2eeDmBridge,
+  buildCatProvider,
   E2EE_CANDIDATES,
   withE2eeDm,
   normalizeE2eeMessage,

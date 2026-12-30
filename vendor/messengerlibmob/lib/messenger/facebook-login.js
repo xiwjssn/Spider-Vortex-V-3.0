@@ -28,12 +28,9 @@ const BROWSER_HEADERS = {
 // GraphQL call always answers without a CAT.
 const CAT_DOC_ID = '29559957360285299';
 const CAT_GRAPHQL_HOSTS = ['https://www.facebook.com/api/graphql/', 'https://www.messenger.com/api/graphql/'];
-const PAGE_HOSTS = [
-  'https://www.facebook.com',
-  'https://www.messenger.com',
-  'https://web.facebook.com',
-  'https://m.facebook.com'
-];
+const PAGE_PATHS = ['/messages/t/', '/messages', '/'];
+const PAGE_HOSTS = ['https://www.facebook.com', 'https://www.messenger.com', 'https://web.facebook.com', 'https://m.facebook.com'];
+const pageUrls = () => PAGE_HOSTS.flatMap(host => PAGE_PATHS.map(pagePath => host + pagePath));
 
 function extractJSON(html, key) {
   const idx = html.indexOf(`"${key}"`);
@@ -184,18 +181,18 @@ function parseCatResponse(text) {
 async function fetchPage(jar, userAgent) {
   const attempted = [];
   let best = null;
-  for (const host of PAGE_HOSTS) {
+  for (const url of pageUrls()) {
     try {
-      const res = await fetch(host + '/', {
+      const res = await fetch(url, {
         redirect: 'follow',
         headers: { ...BROWSER_HEADERS, 'User-Agent': userAgent, cookie: cookies.header(jar) }
       });
-      attempted.push(`${host} -> HTTP ${res.status}`);
+      attempted.push(`${url.replace('https://', '')} -> HTTP ${res.status}`);
       if (res.status >= 400) continue;
       const html = await res.text();
       const init = extractInit(html);
-      if (init.cat) return { init, host, attempted };
-      if (!best && (init.fbid || init.dtsg)) best = { init, host };
+      if (init.cat) return { init, host: url, attempted };
+      if ((!best || (!best.init.dtsg && init.dtsg)) && (init.fbid || init.dtsg)) best = { init, host: url };
     } catch (error) {
       attempted.push(`${host} -> ${String(error?.message || error).slice(0, 60)}`);
     }
@@ -273,8 +270,18 @@ async function login(opts = {}) {
     cookies: jar,
     userAgent
   };
+  if (!session.cat && typeof opts.catProvider === 'function') {
+    // PATCH (VORTEX): the bot's own session (fca-nx) already holds fb_dtsg/lsd,
+    // so it can fetch the CAT even when our anonymous page fetch has neither.
+    try {
+      const provided = await opts.catProvider(session);
+      if (provided) session.cat = typeof provided === 'string' ? provided : provided.cat || null;
+    } catch (error) {
+      session.catProviderError = String(error?.message || error).slice(0, 160);
+    }
+  }
   if (!session.cat) await refreshCAT(session);
   return session;
 }
 
-module.exports = { login, refreshCAT, DEFAULT_UA, BROWSER_HEADERS, extractInit, buildCatForm, parseCatResponse, jazoestOf, CAT_DOC_ID, PAGE_HOSTS };
+module.exports = { login, refreshCAT, DEFAULT_UA, BROWSER_HEADERS, extractInit, buildCatForm, parseCatResponse, jazoestOf, CAT_DOC_ID, PAGE_HOSTS, pageUrls };

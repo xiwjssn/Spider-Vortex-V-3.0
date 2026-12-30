@@ -93,7 +93,7 @@ function createBotRuntime({ config, logger }) {
   // Optional E2EE private-chat transport. Disabled with E2EE_DM=off; silently
   // skipped when the library is absent, so groups never depend on it.
   let e2eeBridge = null;
-  async function startE2eeDm() {
+  async function startE2eeDm(coreClient = null) {
     if (String(process.env.E2EE_DM || 'on').toLowerCase() === 'off') {
       logger.info('E2EE_DM_DISABLED', { reason: 'E2EE_DM=off' });
       return;
@@ -104,7 +104,7 @@ function createBotRuntime({ config, logger }) {
         runtime.handleEvent(event).catch(error => logger.warn('E2EE_EVENT_FAILED', { error: String(error?.message || error).slice(0, 160) }));
       });
       e2eeBridge = bridge;
-      const state = await bridge.start(appState || []);
+      const state = await bridge.start(appState || [], coreClient);
       logger.info('E2EE_DM_STATE', state);
     } catch (error) {
       logger.warn('E2EE_DM_START_FAILED', { error: String(error?.message || error).slice(0, 160) });
@@ -396,7 +396,7 @@ function createBotRuntime({ config, logger }) {
               finish(null, client);
               // Groups are live at this point; the encrypted private channel is
               // started in the background so a slow E2EE handshake never delays it.
-              startE2eeDm().catch(error => logger.warn('E2EE_DM_START_FAILED', { error: String(error?.message || error).slice(0, 160) }));
+              startE2eeDm(client).catch(error => logger.warn('E2EE_DM_START_FAILED', { error: String(error?.message || error).slice(0, 160) }));
             });
           } catch (e) { finish(e); }
         });

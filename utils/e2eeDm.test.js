@@ -126,3 +126,58 @@ test('the E2EE socket host resolves (web.whatsapp.net has no DNS record)', () =>
   assert.strictEqual(url, 'wss://web-chat-e2ee.facebook.com/ws/chat');
   assert.ok(!url.includes('whatsapp.net'), 'never use the dead whatsapp.net socket host');
 });
+
+test('the CAT provider reads fb_dtsg from the bot session and posts MAWCatQuery', async () => {
+  const { buildCatProvider } = require('./e2eeDm');
+  const calls = [];
+  const coreApi = {
+    httpGet: async (url) => {
+      calls.push(['get', url]);
+      return '["DTSGInitData",[],{"token":"BOTDTSG"}]';
+    },
+    httpPost: async (url, form) => {
+      calls.push(['post', url, form]);
+      return 'for (;;);' + JSON.stringify({ data: { secure_message_over_wa_cat_query: { encrypted_serialized_cat: 'BOT-CAT', expiration_time_in_seconds: 3600 } } });
+    }
+  };
+  const provider = buildCatProvider(coreApi, { warn() {} });
+  const cat = await provider({ fbid: 61597488837753 });
+  assert.strictEqual(cat, 'BOT-CAT');
+  assert.strictEqual(calls[0][1], 'https://www.facebook.com/messages');
+  assert.strictEqual(calls[1][2].doc_id, '29559957360285299');
+  assert.strictEqual(calls[1][2].fb_dtsg, 'BOTDTSG');
+  assert.strictEqual(calls[1][2].lsd, 'BOTDTSG');
+  const { jazoestOf } = require('../vendor/messengerlibmob/lib/messenger/facebook-login');
+  assert.strictEqual(calls[1][2].jazoest, jazoestOf('BOTDTSG'));
+});
+
+test('a broken bot session yields null instead of throwing', async () => {
+  const { buildCatProvider } = require('./e2eeDm');
+  assert.strictEqual(buildCatProvider(null), null);
+  const provider = buildCatProvider({ httpGet: async () => { throw new Error('boom'); }, httpPost: async () => '' }, { warn() {} });
+  assert.strictEqual(await provider({ fbid: 1 }), null);
+});
+
+test('the bridge hands the provider to the library and survives a stalled login', async () => {
+  const { buildCatProvider } = require('./e2eeDm');
+  const fs = require('node:fs'); const os = require('node:os'); const path = require('node:path');
+  let seenOptions = null;
+  class SlowClient {
+    constructor(options) { seenOptions = options; }
+    on() {}
+    async login() { await new Promise(() => {}); }
+    async registerDevice() {}
+    async connect() {}
+    saveDevice() { return {}; }
+  }
+  const loader = () => ({ MessengerClient: SlowClient, createWhalibmobEngine: () => ({}) });
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'e2ee-timeout-'));
+  const bridge = new E2eeDmBridge({ dataDir, loader, logger: { info() {}, warn() {} } });
+  const coreApi = { httpGet: async () => '', httpPost: async () => '' };
+  assert.ok(buildCatProvider(coreApi));
+  const started = bridge.start([{ key: 'c_user', value: '1' }], coreApi);
+  assert.strictEqual(typeof seenOptions.catProvider, 'function');
+  await new Promise(resolve => setTimeout(resolve, 50));
+  assert.strictEqual(bridge.describe().connected, false);
+  void started;
+});

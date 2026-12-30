@@ -41,6 +41,7 @@ class MessengerClient extends EventEmitter {
       cookies: this.opts.cookies,
       product: this.product,
       userAgent: this.opts.userAgent,
+      catProvider: this.opts.catProvider,
     });
     this.emit('session', this.session);
     return this.session;
