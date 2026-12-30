@@ -66,7 +66,8 @@ function normalizeE2eeMessage(raw, selfUid = '') {
   };
 }
 
-const E2EE_CANDIDATES = [E2EE_PACKAGE, '../vendor/messengerlibmob'];
+// Vendored copy first: it carries the VORTEX patch (multi-host init-data lookup).
+const E2EE_CANDIDATES = ['../vendor/messengerlibmob', E2EE_PACKAGE];
 
 function loadE2eeLibrary(loader = require) {
   for (const candidate of E2EE_CANDIDATES) {

@@ -73,14 +73,24 @@ async function login(opts = {}) {
   const ep = endpointsFor(product);
   const userAgent = opts.userAgent || DEFAULT_UA;
 
-  const res = await fetch(ep.base + '/', {
-    headers: { 'User-Agent': userAgent, cookie: cookies.header(jar) },
-  });
-  if (res.status >= 400) throw new Error(`login: HTTP ${res.status} fetching ${ep.base}`);
-  const html = await res.text();
-
-  const init = findInitData(html);
-  if (!init) throw new Error('login: could not locate init data (cookies invalid or layout changed)');
+  // PATCH (VORTEX): the init-data payload is not always served on messenger.com
+  // for facebook.com sessions, so try the other hosts before giving up.
+  const bases = [...new Set([ep.base, 'https://www.facebook.com', 'https://web.facebook.com', 'https://m.facebook.com'])];
+  let init = null;
+  const attempted = [];
+  for (const base of bases) {
+    const res = await fetch(base + '/', {
+      headers: { 'User-Agent': userAgent, cookie: cookies.header(jar) },
+    });
+    attempted.push(base + ' -> HTTP ' + res.status);
+    if (res.status >= 400) continue;
+    const html = await res.text();
+    init = findInitData(html);
+    if (init) break;
+  }
+  if (!init) {
+    throw new Error('login: could not locate init data (cookies invalid or layout changed). tried: ' + attempted.join(', '));
+  }
 
   const fbid = init.fbid || Number(cookies.userId(jar));
   const cat =

@@ -43,6 +43,21 @@ function declared() {
   } catch (error) { return { error: String(error.message || error) }; }
 }
 
+async function readAppState(event) {
+  const fsPromises = require('node:fs/promises');
+  const candidates = [
+    path.join(event?.config?.dataDir || '', 'appstate.json'),
+    path.join(ROOT, 'data', 'appstate.json')
+  ];
+  for (const file of candidates) {
+    try {
+      const parsed = JSON.parse(await fsPromises.readFile(file, 'utf8'));
+      if (Array.isArray(parsed) && parsed.length) return parsed;
+    } catch { /* try the next location */ }
+  }
+  return null;
+}
+
 module.exports = {
   name: 'فحص_خاص',
   aliases: ['dmdiag', 'e2eediag'],
@@ -71,6 +86,28 @@ module.exports = {
       '• E2EE_DM env: ' + (process.env.E2EE_DM || 'غير مضبوط (افتراضي on)')
     ];
 
+    if (['صفحة', 'page', 'hosts'].includes(arg)) {
+      const probeLib = require('../utils/e2eeProbe');
+      const state = await readAppState(event);
+      if (!state) return send('⚠️ ما قدرت أقرأ AppState المحفوظ — الصق جلسة جديدة في الواجهة أولاً.');
+      const shape = probeLib.reportNamesOnly(state);
+      const probe = await probeLib.probeHosts({ appState: state });
+      const rows = (probe.hosts || []).map(host => {
+        if (host.error) return '• ' + host.host.replace('https://', '') + ': ❌ ' + host.error;
+        const markers = Object.entries(host.markers || {}).filter(pair => pair[1]).map(pair => pair[0]).join(',') || '—';
+        return '• ' + host.host.replace('https://', '') + ': HTTP ' + host.status +
+          ' · ' + Math.round((host.bytes || 0) / 1024) + 'KB · init: ' + (host.initDataFound ? 'موجود ✅' : 'ناقص ❌') +
+          (host.looksLikeLogin ? ' · صفحة دخول ⚠️' : '') + ' · ' + markers;
+      });
+      return send([
+        '🌐 فحص صفحات الدخول (بدون كشف أي كوكي)',
+        '• عدد الكوكيز: ' + shape.count + ' — ' + shape.names.join(', '),
+        shape.missingCommon.length ? '• كوكيز أساسية ناقصة: ' + shape.missingCommon.join(', ') : '• كل الكوكيز الأساسية موجودة ✅',
+        '',
+        ...rows
+      ].join('\n'));
+    }
+
     if (['تركيب', 'install', 'force'].includes(arg)) {
       await send(lines.join('\n') + '\n\n⏳ جاري محاولة تثبيت قسرية…');
       const forced = await sh('npm', ['install', TARBALL, '--no-save', '--force', '--no-audit', '--no-fund', '--engine-strict=false', '--loglevel=error']);
@@ -87,7 +124,7 @@ module.exports = {
       return send(out.join('\n'));
     }
 
-    lines.push('', 'لمحاولة تثبيت قسري مع إظهار الخطأ الحقيقي: *فحص_خاص تركيب');
+    lines.push('', '• لتجربة تثبيت قسري: *فحص_خاص تركيب', '• لفحص صفحات الدخول الأربع: *فحص_خاص صفحة');
     return send(lines.join('\n'));
   }
 };
