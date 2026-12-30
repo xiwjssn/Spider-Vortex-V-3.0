@@ -183,10 +183,14 @@ async function fetchPage(jar, userAgent) {
   let best = null;
   for (const url of pageUrls()) {
     try {
+      const controller = typeof AbortController === 'function' ? new AbortController() : null;
+      const timer = controller ? setTimeout(() => controller.abort(), 15000) : null;
       const res = await fetch(url, {
         redirect: 'follow',
+        ...(controller ? { signal: controller.signal } : {}),
         headers: { ...BROWSER_HEADERS, 'User-Agent': userAgent, cookie: cookies.header(jar) }
       });
+      if (timer) clearTimeout(timer);
       attempted.push(`${url.replace('https://', '')} -> HTTP ${res.status}`);
       if (res.status >= 400) continue;
       const html = await res.text();
@@ -249,30 +253,23 @@ async function login(opts = {}) {
   const jar = cookies.parse(opts.cookies);
   cookies.validate(jar);
   const product = opts.product || 'messenger';
-  const ep = endpointsFor(product);
   const userAgent = opts.userAgent || DEFAULT_UA;
 
-  const page = await fetchPage(jar, userAgent);
-  const init = page.init || {};
-  const fbid = init.fbid || init.userID || Number(cookies.userId(jar));
-  if (!fbid) {
-    throw new Error('login: no fbid (tried: ' + (page.attempted || []).join(', ') + ')');
-  }
-
+  // PATCH (VORTEX): start from the cookies alone. The bot's own session is the
+  // most reliable CAT source, and it avoids scraping a page at all when it works.
   const session = {
     product,
-    fbid: Number(fbid),
-    appId: init.appID || null,
-    cat: init.cat || null,
-    catExpiration: init.expiration || 0,
-    dtsg: init.dtsg || null,
-    lsd: init.lsd || jar.lsd || null,
+    fbid: Number(cookies.userId(jar)) || null,
+    appId: null,
+    cat: null,
+    catExpiration: 0,
+    dtsg: null,
+    lsd: jar.lsd || null,
     cookies: jar,
     userAgent
   };
-  if (!session.cat && typeof opts.catProvider === 'function') {
-    // PATCH (VORTEX): the bot's own session (fca-nx) already holds fb_dtsg/lsd,
-    // so it can fetch the CAT even when our anonymous page fetch has neither.
+
+  if (typeof opts.catProvider === 'function') {
     try {
       const provided = await opts.catProvider(session);
       if (provided) session.cat = typeof provided === 'string' ? provided : provided.cat || null;
@@ -280,6 +277,19 @@ async function login(opts = {}) {
       session.catProviderError = String(error?.message || error).slice(0, 160);
     }
   }
+  if (session.cat) return session;
+
+  const page = await fetchPage(jar, userAgent);
+  const init = page.init || {};
+  session.fbid = session.fbid || init.fbid || null;
+  if (!session.fbid) {
+    throw new Error('login: no fbid (tried: ' + (page.attempted || []).join(', ') + ')');
+  }
+  session.appId = init.appID || null;
+  session.cat = init.cat || null;
+  session.catExpiration = init.expiration || 0;
+  session.dtsg = init.dtsg || null;
+  session.lsd = init.lsd || jar.lsd || null;
   if (!session.cat) await refreshCAT(session);
   return session;
 }

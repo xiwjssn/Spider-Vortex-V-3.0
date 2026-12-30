@@ -50,3 +50,40 @@ test('parseCatResponse handles the anti-JS prefix, graphql errors and raw fallba
   const raw = login.parseCatResponse('junk {"encrypted_serialized_cat":"CAT-2"}');
   assert.strictEqual(raw.cat, 'CAT-2');
 });
+
+test('login trusts the bot-session CAT provider and skips page scraping', async () => {
+  const originalFetch = global.fetch;
+  let fetched = 0;
+  global.fetch = async () => { fetched += 1; return { status: 200, text: async () => '<html></html>' }; };
+  try {
+    const session = await login.login({
+      cookies: 'c_user=61597488837753; xs=2',
+      catProvider: async (sessionArg) => {
+        assert.strictEqual(sessionArg.fbid, 61597488837753);
+        return 'PROVIDER-CAT';
+      }
+    });
+    assert.strictEqual(session.cat, 'PROVIDER-CAT');
+    assert.strictEqual(fetched, 0, 'no page fetch when the bot session supplies the CAT');
+  } finally {
+    global.fetch = originalFetch;
+  }
+});
+
+test('login falls back to the page when the provider returns nothing', async () => {
+  const originalFetch = global.fetch;
+  global.fetch = async () => ({
+    status: 200,
+    text: async () => '["LSD",[],{"token":"L"}],["DTSGInitData",[],{"token":"D"}],{"encrypted_serialized_cat":"PAGE-CAT"}'
+  });
+  try {
+    const session = await login.login({
+      cookies: 'c_user=61597488837753; xs=2',
+      catProvider: async () => null
+    });
+    assert.strictEqual(session.cat, 'PAGE-CAT');
+    assert.strictEqual(session.dtsg, 'D');
+  } finally {
+    global.fetch = originalFetch;
+  }
+});
