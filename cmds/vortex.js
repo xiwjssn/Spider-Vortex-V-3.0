@@ -11,7 +11,7 @@ function normalize(value) {
 module.exports = {
   name: 'vortex',
   aliases: ['فورتيكس'],
-  description: 'إرسال رسالة مجدولة بحد أقصى 10 مرات مع إيقاف الحماية عند القيود والأخطاء',
+  description: 'إرسال رسالة متكررة بفاصل زمني، ولا تتوقف إلا بأمر vortex off',
   adminOnly: true,
 
   async execute(api, event) {
@@ -47,7 +47,7 @@ module.exports = {
         prefix + 'vortex صباح الخير 1د\n\n' +
         'للإيقاف: ' + prefix + 'vortex off\n' +
         'أقل فاصل 15 ثانية وأقصاه 24 ساعة.\n' +
-        'كل تشغيل محدود بـ10 رسائل ويتوقف تلقائياً عند قيود الإرسال أو الأخطاء.',
+        'التكرار يستمر بلا حد حتى توقفه بنفسك.',
         threadID,
         event.messageID
       );
@@ -72,8 +72,7 @@ module.exports = {
       threadID,
       senderID: String(event.senderID || ''),
       messages: [messageText],
-      intervalMs,
-      inactivityMs: 16 * 60 * 1000
+      intervalMs
     });
 
     if (!result.started) {
@@ -90,8 +89,8 @@ module.exports = {
       '💬 الرسالة: ' + messageText + '\n' +
       '⏱️ الفاصل: ' + (isMinutes ? amount + ' دقيقة' : amount + ' ثانية') + '\n' +
       '🛑 للإيقاف: vortex off\n' +
-      '🔒 الحد الأقصى 10 رسائل في التشغيل الواحد.\n' +
-      'يتوقف عند غياب تفاعل الأعضاء أو عند تفعيل حماية الإرسال.',
+      '♾️ يستمر بلا حد (لا سقف رسائل ولا إيقاف تلقائي).\n' +
+      'لو حجبت فيسبوك الإرسال مؤقتاً، ينتظر ويعاود تلقائياً.',
       threadID,
       event.messageID
     );

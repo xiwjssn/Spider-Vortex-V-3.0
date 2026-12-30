@@ -71,6 +71,47 @@ function isFatalRepeatSuppression(reason) {
   return /pause|platform|circuit|restriction|failure|offline|limit-exhausted/i.test(String(reason || ''));
 }
 
+/**
+ * One tick of a repeat job. It never stops the job: an offline connection, a
+ * platform pause, a duplicate suppression or a failed send only skip this tick.
+ */
+async function repeatTick({ job, key, send, isConnected, logger = console }) {
+  if (!job || job.sending) return 'busy';
+  job.sending = true;
+  try {
+    const text = job.messages[job.index++ % job.messages.length];
+    if (!isConnected()) {
+      job.skipped += 1;
+      logger.warn?.('VORTEX_REPEAT_OFFLINE_SKIP', { threadID: key, skipped: job.skipped, sentCount: job.sentCount });
+      return 'offline';
+    }
+    const result = await send(text);
+    if (result && result.suppressed) {
+      job.skipped += 1;
+      logger.warn?.('VORTEX_REPEAT_SKIPPED', {
+        threadID: key,
+        reason: result.reason || 'outbound-protection',
+        skipped: job.skipped,
+        sentCount: job.sentCount
+      });
+      return 'skipped';
+    }
+    job.sentCount += 1;
+    return 'sent';
+  } catch (error) {
+    job.failed += 1;
+    logger.warn?.('VORTEX_REPEAT_SEND_FAILED', {
+      threadID: key,
+      error: String(error?.message || error).slice(0, 160),
+      failed: job.failed,
+      sentCount: job.sentCount
+    });
+    return 'failed';
+  } finally {
+    job.sending = false;
+  }
+}
+
 function createBotRuntime({ config, logger }) {
   const cmdsDir = path.join(__dirname, '..', 'cmds');
   let loaded = loadCommands(cmdsDir, logger);
@@ -213,7 +254,12 @@ function createBotRuntime({ config, logger }) {
     if (keys.length) logger.warn('VORTEX_REPEAT_JOBS_STOPPED', { count: keys.length, reason });
     return keys.length;
   }
-  function startRepeatingMessage({ threadID, senderID, messages, intervalMs, inactivityMs }) {
+  /**
+   * Repeat runs until it is stopped explicitly (`*vortex off`).
+   * No message cap, no inactivity stop, and neither a platform pause nor a
+   * single failed send kills the job: those only skip a tick and retry.
+   */
+  function startRepeatingMessage({ threadID, senderID, messages, intervalMs }) {
     const key = String(threadID || '');
     if (!key || status !== 'connected' || !api) return { started: false, reason: 'offline' };
     if (repeatingJobs.has(key)) return { started: false, reason: 'already-running' };
@@ -225,64 +271,32 @@ function createBotRuntime({ config, logger }) {
       senderID: String(senderID || ''),
       messages: messages.map(value => String(value || '').trim()).filter(Boolean),
       intervalMs,
-      inactivityMs: Number.isSafeInteger(inactivityMs) && inactivityMs >= 60000 ? inactivityMs : 16 * 60 * 1000,
-      lastOtherActivityAt: Date.now(),
       index: 0,
       sentCount: 0,
-      maxSends: 10,
+      skipped: 0,
+      failed: 0,
       sending: false,
       timer: null
     };
     if (!job.messages.length) return { started: false, reason: 'invalid' };
-    job.timer = setInterval(async () => {
-      if (repeatingJobs.get(key) !== job || job.sending) return;
-      if (Date.now() - job.lastOtherActivityAt >= job.inactivityMs) {
-        stopRepeatingMessage(key);
-        return;
-      }
-      if (!api || status !== 'connected') {
-        stopRepeatingMessage(key);
-        return;
-      }
-      job.sending = true;
-      try {
-        const writer = humanWriter.wrap(api);
-        const text = job.messages[job.index++ % job.messages.length];
-        // sendRepeated skips only the duplicate window: the same text is the point.
-        const result = typeof writer.sendRepeated === 'function'
-          ? await writer.sendRepeated(text, key)
-          : await writer.sendMessage(text, key);
-        if (result?.suppressed) {
-          const reason = result.reason || 'outbound-protection';
-          if (isFatalRepeatSuppression(reason)) {
-            stopRepeatingMessage(key);
-            logger.warn('VORTEX_REPEAT_STOPPED_BY_PROTECTION', { threadID: key, reason });
-            return;
-          }
-          job.skipped = (job.skipped || 0) + 1;
-          logger.warn('VORTEX_REPEAT_SKIPPED', { threadID: key, reason, skipped: job.skipped, sentCount: job.sentCount });
-          if (job.skipped > 60) {
-            stopRepeatingMessage(key);
-            logger.warn('VORTEX_REPEAT_TOO_MANY_SKIPS', { threadID: key, skipped: job.skipped });
-          }
-          return;
-        }
-        job.sentCount += 1;
-        if (job.sentCount >= job.maxSends) {
-          stopRepeatingMessage(key);
-          logger.info('VORTEX_REPEAT_MAX_SENDS_REACHED', { threadID: key, sentCount: job.sentCount });
-        }
-      } catch (error) {
-        logger.warn('VORTEX_REPEAT_SEND_FAILED', { threadID: key, error: String(error?.message || error).slice(0, 160) });
-        stopRepeatingMessage(key);
-      } finally {
-        job.sending = false;
-      }
+    job.timer = setInterval(() => {
+      if (repeatingJobs.get(key) !== job) return;
+      const writer = api ? humanWriter.wrap(api) : null;
+      return repeatTick({
+        job,
+        key,
+        isConnected: () => Boolean(api) && status === 'connected',
+        send: text => (typeof writer?.sendRepeated === 'function'
+          ? writer.sendRepeated(text, key)
+          : writer.sendMessage(text, key)),
+        logger
+      });
     }, intervalMs);
     job.timer.unref?.();
     repeatingJobs.set(key, job);
     return { started: true };
   }
+
   async function callMessengerApi(method,args,timeoutMs=15000){
     if(!api||typeof api[method]!=='function')throw new Error('FCA method unavailable: '+method);
     return new Promise((resolve,reject)=>{let done=false;const timer=setTimeout(()=>finish(new Error(method+' timed out.')),timeoutMs);
@@ -943,4 +957,4 @@ function createBotRuntime({ config, logger }) {
   };
   return runtime;
 }
-module.exports = { createBotRuntime, describeFcaError, accountIdFromAppState, resetE2eeDeviceOnAccountChange, isFatalRepeatSuppression };
+module.exports = { createBotRuntime, describeFcaError, accountIdFromAppState, resetE2eeDeviceOnAccountChange, isFatalRepeatSuppression, repeatTick };
