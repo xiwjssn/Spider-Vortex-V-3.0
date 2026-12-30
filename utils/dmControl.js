@@ -170,4 +170,39 @@ async function handleDmControl({ event, body, prefix, dmControl, listThreads, se
   return { handled: false, event: { ...event, threadID: target.threadID, messageID: null } };
 }
 
-module.exports = { DmControl, isPrivateThread, threadLabel, handleDmControl, LIST_LIMIT, DEFAULT_TTL_MS };
+
+/**
+ * Merge every known source of 1:1 conversations into one list.
+ *
+ * Inbox listing only returns groups for this account (encrypted threads are
+ * invisible to GraphQL), so the E2EE registry and the threads we have actually
+ * seen a message from are the real sources.
+ */
+function mergePrivateThreads({ registry = [], e2eeIds = [], inboxThreads = [], userInfo = [] } = {}) {
+  const isUid = value => /^\d{5,40}$/.test(String(value || ''));
+  const byId = new Map();
+  const add = (id, name) => {
+    const key = String(id || '');
+    if (!isUid(key)) return;
+    const clean = String(name || '').trim().slice(0, 60);
+    const seen = byId.get(key);
+    if (!seen || (!seen.name && clean)) byId.set(key, { threadID: key, name: clean, isGroup: false });
+  };
+
+  for (const entry of registry || []) add(entry?.threadID ?? entry?.id, entry?.name);
+  for (const id of e2eeIds || []) add(id, '');
+  for (const thread of inboxThreads || []) {
+    if (thread && thread.isGroup === true) continue;
+    add(thread?.threadID, thread?.name);
+  }
+  for (const user of userInfo || []) {
+    add(user?.userID ?? user?.id, user?.name || user?.fullName || user?.firstName);
+  }
+
+  return [...byId.values()].map(thread => ({
+    ...thread,
+    name: thread.name || 'محادثة ' + thread.threadID.slice(-4)
+  }));
+}
+
+module.exports = { DmControl, mergePrivateThreads, isPrivateThread, threadLabel, handleDmControl, LIST_LIMIT, DEFAULT_TTL_MS };

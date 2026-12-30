@@ -115,3 +115,26 @@ test('a bad pick is answered without changing the target', async () => {
   assert.match(out.pop(), /الرقم غير موجود/);
   assert.strictEqual(dm.target('555'), null);
 });
+
+test('private threads are merged from the registry, the E2EE list and the inbox', () => {
+  const { mergePrivateThreads } = require('./dmControl');
+  const merged = mergePrivateThreads({
+    registry: [{ threadID: '100001111111111', name: 'أحمد' }],
+    e2eeIds: ['100002222222222', '100001111111111'],
+    inboxThreads: [
+      { threadID: '100003333333333', isGroup: true, name: 'مجموعة' },
+      { threadID: '100004444444444', name: 'خالد' }
+    ],
+    userInfo: [{ userID: '100002222222222', name: 'سارة' }]
+  });
+  assert.deepStrictEqual(merged.map(t => t.threadID), ['100001111111111', '100002222222222', '100004444444444']);
+  assert.deepStrictEqual(merged.map(t => t.name), ['أحمد', 'سارة', 'خالد']);
+  assert.ok(merged.every(t => t.isGroup === false));
+});
+
+test('unknown names get a readable fallback and junk ids are dropped', () => {
+  const { mergePrivateThreads } = require('./dmControl');
+  const merged = mergePrivateThreads({ e2eeIds: ['100009999999999', 'abc', '123'], inboxThreads: [{ threadID: '12' }] });
+  assert.strictEqual(merged.length, 1);
+  assert.strictEqual(merged[0].name, 'محادثة 9999');
+});

@@ -25,8 +25,16 @@ function toNumber(text) {
 }
 
 async function fetchPrivateThreads(runtime) {
-  const threads = await runtime.getMessengerThreads('inbox');
-  return (Array.isArray(threads) ? threads : [])
+  // Preferred: the runtime merges its seen-DM registry with the E2EE thread list
+  // and the inbox (which only carries groups on this account).
+  if (typeof runtime.listPrivateConversations === 'function') {
+    const merged = await runtime.listPrivateConversations();
+    if (Array.isArray(merged)) return merged;
+  }
+  const fallback = typeof runtime.listMessengerThreads === 'function'
+    ? await runtime.listMessengerThreads('inbox')
+    : [];
+  return (Array.isArray(fallback) ? fallback : [])
     .filter(thread => thread && thread.isGroup !== true && /^\d{5,40}$/.test(String(thread.threadID || '')));
 }
 

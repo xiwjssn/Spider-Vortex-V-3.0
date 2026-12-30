@@ -1,4 +1,5 @@
 const fs = require('node:fs/promises');
+const fsSync = require('node:fs');
 const path = require('node:path');
 const { loadCommands } = require('./commandLoader');
 const { validateAppState } = require('./appState');
@@ -10,7 +11,7 @@ const { isAuthorizedSender } = require('./accessControl');
 const { isSessionAuthError } = require('./sessionErrors');
 const { validateMessengerThreadID, sendMessengerPayload } = require('./messengerSend');
 const { MemberGuard } = require('./memberGuard');
-const { DmControl, isPrivateThread, handleDmControl } = require('./dmControl');
+const { DmControl, mergePrivateThreads, isPrivateThread, handleDmControl } = require('./dmControl');
 const { E2eeDmBridge, withE2eeDm } = require('./e2eeDm');
 
 // FCA hands back plain objects for MQTT failures, which stringify to
@@ -90,6 +91,33 @@ function createBotRuntime({ config, logger }) {
     return Array.isArray(info?.participantIDs) ? info.participantIDs.map(String) : [];
   }
   const dmControl = new DmControl();
+  // Inbox listing only returns groups here (encrypted threads are invisible to
+  // GraphQL), so remember every 1:1 conversation a message actually came from.
+  const dmThreads = new Map();
+  const dmThreadsFile = () => path.join(config.dataDir || '.', 'dm-threads.json');
+  try {
+    const saved = JSON.parse(fsSync.readFileSync(dmThreadsFile(), 'utf8'));
+    for (const entry of Array.isArray(saved) ? saved : []) {
+      if (entry && entry.threadID) dmThreads.set(String(entry.threadID), { name: entry.name || '', at: Number(entry.at) || 0 });
+    }
+  } catch { /* first run */ }
+  let dmThreadsTimer = null;
+  function rememberDmThread(threadID, name = '') {
+    const id = String(threadID || '');
+    if (!/^\d{5,40}$/.test(id)) return;
+    const previous = dmThreads.get(id);
+    dmThreads.set(id, { name: name || previous?.name || '', at: Date.now() });
+    if (dmThreadsTimer) return;
+    dmThreadsTimer = setTimeout(() => {
+      dmThreadsTimer = null;
+      try {
+        const list = [...dmThreads].map(([id2, record]) => ({ threadID: id2, name: record.name, at: record.at })).slice(-500);
+        fsSync.mkdirSync(path.dirname(dmThreadsFile()), { recursive: true });
+        fsSync.writeFileSync(dmThreadsFile(), JSON.stringify(list), { mode: 0o600 });
+      } catch { /* best effort */ }
+    }, 2000);
+    dmThreadsTimer.unref?.();
+  }
   // Optional E2EE private-chat transport. Disabled with E2EE_DM=off; silently
   // skipped when the library is absent, so groups never depend on it.
   let e2eeBridge = null;
@@ -522,6 +550,7 @@ function createBotRuntime({ config, logger }) {
       // Strict allow-list: only IDs configured as Owners/Admins may invoke commands or answer command prompts.
       // This intentionally keeps ordinary group messages from triggering command handlers or replies.
       if (!isAuthorizedSender(event.senderID, config.ownerIDs || [config.ownerID], config.adminIDs || [])) return;
+      if (isPrivateThread(event)) rememberDmThread(event.threadID, String(event.threadName || event.name || ''));
       // ---- private-chat control -------------------------------------------------
       // An Owner/Admin drives any conversation from the bot's DM: *قوائم lists the
       // account's private chats, a number picks one, and from then on every command
@@ -529,7 +558,7 @@ function createBotRuntime({ config, logger }) {
       if (api && isPrivateThread(event)) {
         const routed = await handleDmControl({
           event, body, prefix: config.prefix, dmControl, logger,
-          listThreads: () => runtime.getMessengerThreads('inbox'),
+          listThreads: () => runtime.listPrivateConversations(),
           send: text => humanWriter.wrap(api).sendMessage(text, event.threadID).catch(() => {})
         });
         if (routed.handled) return;
@@ -668,6 +697,41 @@ function createBotRuntime({ config, logger }) {
       reconnectManager.start();
       manualDisconnect = false;
       try { await runtime.connect(); } catch { if (appStatePresent && !sessionCleared && !requiresSessionUpdate) reconnectManager.schedule(); }
+    },
+    async listPrivateConversations() {
+      const registry = [...dmThreads].map(([threadID, record]) => ({ threadID, name: record.name }));
+      const e2eeIds = (() => {
+        try {
+          const map = api && api.e2ee && api.e2ee._e2eeThreads;
+          return map && typeof map.keys === 'function' ? [...map.keys()].map(String) : [];
+        } catch { return []; }
+      })();
+      let inboxThreads = [];
+      try { inboxThreads = await this.listMessengerThreads('inbox'); } catch { inboxThreads = []; }
+      let userInfo = [];
+      const known = new Set([...registry.map(entry => entry.threadID), ...e2eeIds]);
+      const missing = [...known].filter(id => {
+        const hit = registry.find(entry => entry.threadID === id);
+        return !hit || !hit.name;
+      });
+      if (missing.length && typeof api?.getUserInfo === 'function') {
+        try {
+          const info = await new Promise((resolve, reject) => {
+            const timer = setTimeout(() => reject(new Error('getUserInfo timed out')), 12000);
+            try {
+              const result = api.getUserInfo(missing.slice(0, 40), (error, value) => {
+                clearTimeout(timer);
+                error ? reject(error) : resolve(value);
+              });
+              if (result && typeof result.then === 'function') result.then(value => { clearTimeout(timer); resolve(value); }, error => { clearTimeout(timer); reject(error); });
+            } catch (error) { clearTimeout(timer); reject(error); }
+          });
+          userInfo = Array.isArray(info) ? info : Object.values(info || {});
+        } catch { userInfo = []; }
+      }
+      const merged = mergePrivateThreads({ registry, e2eeIds, inboxThreads, userInfo });
+      for (const thread of merged) if (thread.name && !thread.name.startsWith('محادثة ')) rememberDmThread(thread.threadID, thread.name);
+      return merged;
     },
     async listMessengerThreads(folder = 'inbox') {
       if (!api || status !== 'connected') throw new Error('Connect the account with a valid AppState first.');

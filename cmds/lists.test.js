@@ -12,7 +12,9 @@ function fakeApi() {
 function fakeRuntime(threads = []) {
   return {
     dmControl: new DmControl(),
-    getMessengerThreads: async () => threads
+    // mirrors the real runtime: merged private conversations, inbox as fallback
+    listPrivateConversations: async () => threads.filter(t => t && t.isGroup !== true && /^\d{5,40}$/.test(String(t.threadID || ''))),
+    listMessengerThreads: async () => threads
   };
 }
 
@@ -33,6 +35,18 @@ test('Arabic-Indic and Persian digits are accepted, junk is not', () => {
 
 test('only private numeric threads are offered', async () => {
   assert.deepStrictEqual((await command.fetchPrivateThreads(fakeRuntime(THREADS))).map(t => t.threadID), ['100001', '100002']);
+});
+
+test('a runtime without listPrivateConversations still lists through the inbox', async () => {
+  const legacy = { dmControl: new DmControl(), listMessengerThreads: async () => THREADS };
+  assert.deepStrictEqual((await command.fetchPrivateThreads(legacy)).map(t => t.threadID), ['100001', '100002']);
+});
+
+test('the runtime is never asked for a function it does not have', async () => {
+  const source = require('node:fs').readFileSync(require('node:path').join(__dirname, '..', 'utils', 'botRuntime.js'), 'utf8');
+  assert.ok(!source.includes('getMessengerThreads'), 'botRuntime must not call the non-existent getMessengerThreads');
+  assert.ok(!require('node:fs').readFileSync(require('node:path').join(__dirname, 'lists.js'), 'utf8').includes('runtime.getMessengerThreads('),
+    'the command must not call getMessengerThreads directly');
 });
 
 test('*قوائم prints a numbered list and a bare number selects the thread', async () => {
