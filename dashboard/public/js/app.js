@@ -143,6 +143,7 @@ async function status() {
   $('#bot-details').innerHTML = [['Name', s.bot], ['Prefix', s.prefix], ['Status', s.status], ['Version', s.version],
     ['Build (commit)', buildLabel], ['Started', build.startedAtLocal || '—'],
     ['Fill mode', fillReady ? (fillReady.ok ? 'installed' : 'missing') : 'unknown'],
+    ['E2EE private chat', (s.e2eeDm || {}).connected ? 'connected' : ((s.e2eeDm || {}).available === false ? 'library missing' : 'not connected')],
     ['Uptime', duration(s.uptimeMs)], ['Loaded commands', s.commands], ['Last error', s.lastError || 'None'],
     ['Last reconnect', fmt(s.lastDisconnect)]].map(([k, v]) => `<div class="detail-row"><span>${esc(k)}</span><b>${esc(String(v))}</b></div>`).join('');
   $('#footer-version').textContent = 'v' + s.version + (build.commit && build.commit !== 'unknown' ? ' · ' + build.commit : '');

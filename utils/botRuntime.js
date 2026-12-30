@@ -11,6 +11,7 @@ const { isSessionAuthError } = require('./sessionErrors');
 const { validateMessengerThreadID, sendMessengerPayload } = require('./messengerSend');
 const { MemberGuard } = require('./memberGuard');
 const { DmControl, isPrivateThread, handleDmControl } = require('./dmControl');
+const { E2eeDmBridge, withE2eeDm } = require('./e2eeDm');
 
 // FCA hands back plain objects for MQTT failures, which stringify to
 // "[object Object]" and hide the real reason. Keep the useful fields.
@@ -89,6 +90,26 @@ function createBotRuntime({ config, logger }) {
     return Array.isArray(info?.participantIDs) ? info.participantIDs.map(String) : [];
   }
   const dmControl = new DmControl();
+  // Optional E2EE private-chat transport. Disabled with E2EE_DM=off; silently
+  // skipped when the library is absent, so groups never depend on it.
+  let e2eeBridge = null;
+  async function startE2eeDm() {
+    if (String(process.env.E2EE_DM || 'on').toLowerCase() === 'off') {
+      logger.info('E2EE_DM_DISABLED', { reason: 'E2EE_DM=off' });
+      return;
+    }
+    try {
+      const bridge = new E2eeDmBridge({ dataDir: config.dataDir, logger });
+      bridge.on('message', event => {
+        runtime.handleEvent(event).catch(error => logger.warn('E2EE_EVENT_FAILED', { error: String(error?.message || error).slice(0, 160) }));
+      });
+      e2eeBridge = bridge;
+      const state = await bridge.start(appState || []);
+      logger.info('E2EE_DM_STATE', state);
+    } catch (error) {
+      logger.warn('E2EE_DM_START_FAILED', { error: String(error?.message || error).slice(0, 160) });
+    }
+  }
   const memberGuard = new MemberGuard({ dataDir: config.dataDir, logger });
   try { memberGuard.init(); } catch (error) {
     logger.warn('MEMBER_GUARD_INIT_FAILED', { error: String(error?.message || error).slice(0, 160) });
@@ -177,6 +198,7 @@ function createBotRuntime({ config, logger }) {
     stopRepeatingMessage,
     memberGuard,
     dmControl,
+    get e2eeDm() { return e2eeBridge ? e2eeBridge.describe() : { available: false, started: false, connected: false }; },
     async resolveUid(reference) {
       const { parseProfileReference, normalizeUid } = require('./memberGuard');
       const parsed = parseProfileReference(reference);
@@ -218,6 +240,7 @@ function createBotRuntime({ config, logger }) {
           lastFailureAt: null, lastError: null, nextRefreshAt: null, refreshing: false,
           intervalMs: 3 * 60 * 60 * 1000
         },
+        e2eeDm: e2eeBridge ? e2eeBridge.describe() : { available: false, started: false, connected: false },
         outboundProtection: humanWriter.getState(), botID: null, version: require('../package.json').version,
         build: require('./buildInfo').summary()
       };
@@ -327,7 +350,7 @@ function createBotRuntime({ config, logger }) {
             login({ appState }, { listenEvents: true, autoReconnect: false, logLevel: 'error' }, (err, client) => {
               if (err) return finish(new Error('FCA login failed: ' + String(err.message || err).slice(0, 300)));
               if (!client || typeof client.listenMqtt !== 'function') return finish(new Error('FCA returned an unsupported client'));
-              api = client;
+              api = withE2eeDm(client, () => e2eeBridge, logger);
               try {
                 client.setOptions?.({ listenEvents: true, autoReconnect: false, logLevel: 'error' });
                 const listener = client.listenMqtt((e, event) => {
@@ -371,6 +394,9 @@ function createBotRuntime({ config, logger }) {
               lastConnect = new Date().toISOString();
               lastError = null;
               finish(null, client);
+              // Groups are live at this point; the encrypted private channel is
+              // started in the background so a slow E2EE handshake never delays it.
+              startE2eeDm().catch(error => logger.warn('E2EE_DM_START_FAILED', { error: String(error?.message || error).slice(0, 160) }));
             });
           } catch (e) { finish(e); }
         });

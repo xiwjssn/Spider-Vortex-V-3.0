@@ -71,7 +71,8 @@ const CHECKS = [
   { key: 'unlock-by-link', label: 'حذف التثبيت بالرابط/الاسم', files: ['cmds/guard.js'], needles: ['resolveUserId(api, rest)'] },
   { key: 'self-warning', label: 'تحذير عند تثبيت حساب البوت', files: ['cmds/guard.js'], needles: ['حساب البوت نفسه'] },
   { key: 'debug-mode', label: 'وضع التشخيص (*قفل تشخيص)', files: ['utils/memberGuard.js'], needles: ['setDebug('] },
-  { key: 'participant-filter', label: 'تجاهل الحساب إذا كان موجوداً أصلاً', files: ['utils/botRuntime.js'], needles: ['getParticipants'] }
+  { key: 'participant-filter', label: 'تجاهل الحساب إذا كان موجوداً أصلاً', files: ['utils/botRuntime.js'], needles: ['getParticipants'] },
+  { key: 'e2ee-dm', label: 'قناة الخاص المشفّر (E2EE)', files: ['utils/e2eeDm.js'], needles: ['MessengerClient', 'registerDevice'] }
 ];
 
 function checks() {
@@ -132,6 +133,12 @@ module.exports = {
     for (const check of results) {
       lines.push('• ' + check.label + ': ' + (check.ok ? 'موجودة ✅' : 'ناقصة ❌'));
     }
+    const e2ee = state.e2eeDm || {};
+    lines.push('', 'قناة الخاص (E2EE) الآن: ' + (e2ee.connected
+      ? 'متصلة ✅'
+      : e2ee.available === false
+        ? 'المكتبة غير مثبتة ❌'
+        : 'غير متصلة ❌' + (e2ee.lastError ? ' — ' + String(e2ee.lastError).slice(0, 80) : '')));
     const missing = results.filter(check => !check.ok).map(check => check.label);
     lines.push('');
     lines.push(missing.length
