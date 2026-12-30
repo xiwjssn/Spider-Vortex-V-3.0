@@ -10,6 +10,7 @@ const { isAuthorizedSender } = require('./accessControl');
 const { isSessionAuthError } = require('./sessionErrors');
 const { validateMessengerThreadID, sendMessengerPayload } = require('./messengerSend');
 const { MemberGuard } = require('./memberGuard');
+const { DmControl, isPrivateThread, handleDmControl } = require('./dmControl');
 
 function createBotRuntime({ config, logger }) {
   const cmdsDir = path.join(__dirname, '..', 'cmds');
@@ -73,6 +74,7 @@ function createBotRuntime({ config, logger }) {
     });
     return Array.isArray(info?.participantIDs) ? info.participantIDs.map(String) : [];
   }
+  const dmControl = new DmControl();
   const memberGuard = new MemberGuard({ dataDir: config.dataDir, logger });
   try { memberGuard.init(); } catch (error) {
     logger.warn('MEMBER_GUARD_INIT_FAILED', { error: String(error?.message || error).slice(0, 160) });
@@ -160,6 +162,7 @@ function createBotRuntime({ config, logger }) {
     startRepeatingMessage,
     stopRepeatingMessage,
     memberGuard,
+    dmControl,
     async resolveUid(reference) {
       const { parseProfileReference, normalizeUid } = require('./memberGuard');
       const parsed = parseProfileReference(reference);
@@ -462,6 +465,19 @@ function createBotRuntime({ config, logger }) {
       // Strict allow-list: only IDs configured as Owners/Admins may invoke commands or answer command prompts.
       // This intentionally keeps ordinary group messages from triggering command handlers or replies.
       if (!isAuthorizedSender(event.senderID, config.ownerIDs || [config.ownerID], config.adminIDs || [])) return;
+      // ---- private-chat control -------------------------------------------------
+      // An Owner/Admin drives any conversation from the bot's DM: *قوائم lists the
+      // account's private chats, a number picks one, and from then on every command
+      // typed in the DM runs against the picked thread with the exact same handlers.
+      if (api && isPrivateThread(event)) {
+        const routed = await handleDmControl({
+          event, body, prefix: config.prefix, dmControl, logger,
+          listThreads: () => runtime.getMessengerThreads('inbox'),
+          send: text => humanWriter.wrap(api).sendMessage(text, event.threadID).catch(() => {})
+        });
+        if (routed.handled) return;
+        event = routed.event;
+      }
       // Stateful commands may consume plain numeric/confirmation replies without the command prefix.
       const replySender = String(event.senderID || '');
       const replyIsOwner = (config.ownerIDs || [config.ownerID]).filter(Boolean).includes(replySender);
