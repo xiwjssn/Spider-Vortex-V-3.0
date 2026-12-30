@@ -31,8 +31,8 @@ test('probing stops and reports per host, with failures contained', async () => 
   };
   const result = await probeHosts({ fetchImpl, appState: APPSTATE });
   assert.strictEqual(result.hosts.length, 4);
-  assert.strictEqual(result.hosts[0].initDataFound, false);
-  assert.strictEqual(result.hosts[1].initDataFound, true);
+  assert.strictEqual(result.hosts[0].initDataFound, true, 'facebook.com is probed first');
+  assert.strictEqual(result.hosts[1].initDataFound, false);
   assert.match(result.hosts[2].error, /ENETUNREACH/);
   assert.ok(calls.every(url => url.endsWith('/')));
 });

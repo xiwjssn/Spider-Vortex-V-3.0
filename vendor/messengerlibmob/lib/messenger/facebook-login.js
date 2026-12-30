@@ -6,6 +6,23 @@ const { endpointsFor } = require('./endpoints');
 const DEFAULT_UA =
   'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36';
 
+// PATCH (VORTEX): Facebook answers 400 to a bare "UA + cookie" request from a
+// server IP. Sending the headers a real browser sends returns the normal page.
+const BROWSER_HEADERS = {
+  Accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8',
+  'Accept-Language': 'en-US,en;q=0.9',
+  'Upgrade-Insecure-Requests': '1',
+  'Sec-Fetch-Dest': 'document',
+  'Sec-Fetch-Mode': 'navigate',
+  'Sec-Fetch-Site': 'none',
+  'Sec-Fetch-User': '?1',
+  'sec-ch-ua': '"Chromium";v="130", "Google Chrome";v="130", "Not?A_Brand";v="99"',
+  'sec-ch-ua-mobile': '?0',
+  'sec-ch-ua-platform': '"Linux"',
+  'Cache-Control': 'no-cache',
+  Pragma: 'no-cache'
+};
+
 function extractJSON(html, key) {
   const idx = html.indexOf(`"${key}"`);
   if (idx < 0) return null;
@@ -75,12 +92,13 @@ async function login(opts = {}) {
 
   // PATCH (VORTEX): the init-data payload is not always served on messenger.com
   // for facebook.com sessions, so try the other hosts before giving up.
-  const bases = [...new Set([ep.base, 'https://www.facebook.com', 'https://web.facebook.com', 'https://m.facebook.com'])];
+  const bases = [...new Set(['https://www.facebook.com', ep.base, 'https://web.facebook.com', 'https://m.facebook.com'])];
   let init = null;
   const attempted = [];
   for (const base of bases) {
     const res = await fetch(base + '/', {
-      headers: { 'User-Agent': userAgent, cookie: cookies.header(jar) },
+      redirect: 'follow',
+      headers: { ...BROWSER_HEADERS, 'User-Agent': userAgent, cookie: cookies.header(jar) },
     });
     attempted.push(base + ' -> HTTP ' + res.status);
     if (res.status >= 400) continue;
@@ -116,6 +134,10 @@ async function refreshCAT(session) {
     method: 'POST',
     headers: {
       'Content-Type': 'application/x-www-form-urlencoded',
+      Accept: '*/*',
+      'Accept-Language': 'en-US,en;q=0.9',
+      Origin: 'https://www.messenger.com',
+      Referer: 'https://www.messenger.com/',
       'User-Agent': session.userAgent,
       cookie: cookies.header(session.cookies),
     },
@@ -130,4 +152,4 @@ async function refreshCAT(session) {
   return session.cat;
 }
 
-module.exports = { login, refreshCAT, DEFAULT_UA };
+module.exports = { login, refreshCAT, DEFAULT_UA, BROWSER_HEADERS };

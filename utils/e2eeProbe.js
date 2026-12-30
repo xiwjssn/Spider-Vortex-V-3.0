@@ -10,9 +10,21 @@
 
 const DEFAULT_UA = 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36';
 
+// Same set the patched login sends: without these Facebook answers 400.
+const BROWSER_HEADERS = {
+  Accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8',
+  'Accept-Language': 'en-US,en;q=0.9',
+  'Upgrade-Insecure-Requests': '1',
+  'Sec-Fetch-Dest': 'document',
+  'Sec-Fetch-Mode': 'navigate',
+  'Sec-Fetch-Site': 'none',
+  'Sec-Fetch-User': '?1',
+  'sec-ch-ua-platform': '"Linux"'
+};
+
 const HOSTS = [
-  'https://www.messenger.com',
   'https://www.facebook.com',
+  'https://www.messenger.com',
   'https://web.facebook.com',
   'https://m.facebook.com'
 ];
@@ -66,7 +78,8 @@ async function probeHosts({ fetchImpl, appState, userAgent = DEFAULT_UA, timeout
       const controller = typeof AbortController === 'function' ? new AbortController() : null;
       const timer = controller ? setTimeout(() => controller.abort(), timeoutMs) : null;
       const response = await doFetch(host + '/', {
-        headers: { 'User-Agent': userAgent, cookie },
+        redirect: 'follow',
+        headers: { ...BROWSER_HEADERS, 'User-Agent': userAgent, cookie },
         ...(controller ? { signal: controller.signal } : {})
       });
       if (timer) clearTimeout(timer);
@@ -89,4 +102,4 @@ function reportNamesOnly(appState) {
   };
 }
 
-module.exports = { probeHosts, inspect, cookieNames, cookieHeader, reportNamesOnly, HOSTS, MARKERS, DEFAULT_UA };
+module.exports = { probeHosts, inspect, cookieNames, cookieHeader, reportNamesOnly, HOSTS, MARKERS, DEFAULT_UA, BROWSER_HEADERS };
