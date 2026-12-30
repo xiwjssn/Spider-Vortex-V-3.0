@@ -28,6 +28,41 @@ function describeFcaError(error) {
   } catch { return String(error).slice(0, 300); }
 }
 
+/**
+ * fca-nx keeps one E2EE device file at a fixed path, so a new account would try
+ * to reuse the previous account's registered device and fail the handshake.
+ * Stamp the file with the account id from the cookies and wipe it on a change.
+ */
+function accountIdFromAppState(appState) {
+  if (!Array.isArray(appState)) return '';
+  const cookie = appState.find(entry => entry && entry.key === 'c_user');
+  const value = cookie && cookie.value != null ? String(cookie.value) : '';
+  return /^\d{5,40}$/.test(value) ? value : '';
+}
+
+function resetE2eeDeviceOnAccountChange(appState, { dir = path.join(process.cwd(), '.fca-nx'), logger = null } = {}) {
+  const accountId = accountIdFromAppState(appState);
+  if (!accountId) return { changed: false, reason: 'no-account-id' };
+  const deviceFile = path.join(dir, 'e2ee_device.json');
+  const threadsFile = path.join(dir, 'e2ee_threads.json');
+  const ownerFile = path.join(dir, 'e2ee_device.owner');
+  let previous = '';
+  try { previous = String(fsSync.readFileSync(ownerFile, 'utf8')).trim(); } catch { previous = ''; }
+  if (previous && previous !== accountId) {
+    for (const file of [deviceFile, threadsFile]) {
+      try { fsSync.unlinkSync(file); } catch { /* already gone */ }
+    }
+    logger?.info?.('E2EE_DEVICE_RESET', { from: previous, to: accountId });
+    try { fsSync.writeFileSync(ownerFile, accountId, { mode: 0o600 }); } catch { /* best effort */ }
+    return { changed: true, from: previous, to: accountId };
+  }
+  try {
+    fsSync.mkdirSync(dir, { recursive: true });
+    fsSync.writeFileSync(ownerFile, accountId, { mode: 0o600 });
+  } catch { /* best effort */ }
+  return { changed: false, accountId };
+}
+
 function createBotRuntime({ config, logger }) {
   const cmdsDir = path.join(__dirname, '..', 'cmds');
   let loaded = loadCommands(cmdsDir, logger);
@@ -386,6 +421,7 @@ function createBotRuntime({ config, logger }) {
             err ? reject(err) : resolve(value);
           }
           try {
+            try { resetE2eeDeviceOnAccountChange(appState, { logger }); } catch { /* never block login */ }
             login({ appState }, { listenEvents: true, autoReconnect: false, logLevel: 'error', e2ee: true }, (err, client) => {
               if (err) return finish(new Error('FCA login failed: ' + String(err.message || err).slice(0, 300)));
               if (!client || typeof client.listenMqtt !== 'function') return finish(new Error('FCA returned an unsupported client'));
@@ -884,4 +920,4 @@ function createBotRuntime({ config, logger }) {
   };
   return runtime;
 }
-module.exports = { createBotRuntime, describeFcaError };
+module.exports = { createBotRuntime, describeFcaError, accountIdFromAppState, resetE2eeDeviceOnAccountChange };
