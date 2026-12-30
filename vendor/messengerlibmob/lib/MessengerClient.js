@@ -97,14 +97,19 @@ class MessengerClient extends EventEmitter {
       clientPayload: this.clientPayload(),
       validateCert: this.opts.validateCert,
     });
-    this.transport.on('error', (e) => this.emit('error', e));
-    this.transport.on('close', () => this.emit('close'));
-    this.transport.on('frame', (f) => this._onFrame(f));
-    await this.transport.connect();
-    await new Promise((resolve, reject) => {
+    // PATCH (VORTEX): the server answers the ClientHello immediately, so the
+    // handshake/close listeners must exist *before* dialing or the event is
+    // missed and connect() hangs forever.
+    const handshake = new Promise((resolve, reject) => {
       this.transport.once('handshake', resolve);
       this.transport.once('error', reject);
+      this.transport.once('close', (code) => reject(new Error('transport closed before handshake (code ' + code + ')')));
     });
+    this.transport.on('error', (e) => this.emit('error', e));
+    this.transport.on('close', (code) => this.emit('close', code));
+    this.transport.on('frame', (f) => this._onFrame(f));
+    await this.transport.connect();
+    if (!this.transport.handshakeDone) await handshake;
     this.emit('open');
     return this;
   }

@@ -113,17 +113,25 @@ class NoiseTransport extends EventEmitter {
     return new Promise((resolve, reject) => {
       this.stream = new WebSocketStream({ url: this.url, origin: this.origin });
       const sock = this.stream.connect();
-      sock.on('open', () => {
+      // PATCH (VORTEX): whalibmob's WebSocketStream announces the open socket as
+      // 'connect' (net.Socket style), never as 'open' — listening only for 'open'
+      // meant the ClientHello was never sent and the server just closed on us.
+      let started = false;
+      const startHandshake = () => {
+        if (started) return;
+        started = true;
         try {
           this._startHandshake();
           resolve();
         } catch (err) {
           reject(err);
         }
-      });
+      };
+      sock.on('connect', startHandshake);
+      sock.on('open', startHandshake);
       sock.on('data', (d) => this._onData(Buffer.from(d)));
       sock.on('error', (e) => this.emit('error', e));
-      sock.on('close', () => this.emit('close'));
+      sock.on('close', (code) => this.emit('close', code));
     });
   }
 
