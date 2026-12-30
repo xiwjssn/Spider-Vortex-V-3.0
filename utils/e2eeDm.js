@@ -66,18 +66,21 @@ function normalizeE2eeMessage(raw, selfUid = '') {
   };
 }
 
+const E2EE_CANDIDATES = [E2EE_PACKAGE, '../vendor/messengerlibmob'];
+
 function loadE2eeLibrary(loader = require) {
-  try {
-    const lib = loader(E2EE_PACKAGE);
-    const engineModule = (() => {
-      try { return loader(E2EE_PACKAGE + '/lib/engine/whalibmob-engine'); } catch { return lib; }
-    })();
-    const createEngine = engineModule?.createWhalibmobEngine || lib.createWhalibmobEngine;
-    if (!lib?.MessengerClient || typeof createEngine !== 'function') return null;
-    return { MessengerClient: lib.MessengerClient, createWhalibmobEngine: createEngine, toJid: lib.toJID || toJid };
-  } catch {
-    return null;
+  for (const candidate of E2EE_CANDIDATES) {
+    try {
+      const lib = loader(candidate);
+      const engineModule = (() => {
+        try { return loader(candidate + '/lib/engine/whalibmob-engine'); } catch { return lib; }
+      })();
+      const createEngine = engineModule?.createWhalibmobEngine || lib.createWhalibmobEngine;
+      if (!lib?.MessengerClient || typeof createEngine !== 'function') continue;
+      return { MessengerClient: lib.MessengerClient, createWhalibmobEngine: createEngine, toJid: lib.toJID || toJid, source: candidate };
+    } catch { /* try the next location */ }
   }
+  return null;
 }
 
 class E2eeDmBridge {
@@ -148,7 +151,7 @@ class E2eeDmBridge {
     const lib = loadE2eeLibrary(this.loader);
     if (!lib) {
       this.state.available = false;
-      this.state.lastError = E2EE_PACKAGE + ' غير مثبتة';
+      this.state.lastError = 'مكتبة الخاص غير مثبتة (messengerlibmob) ولا النسخة المرفقة (vendor)';
       return this.describe();
     }
     this.state.available = true;
@@ -245,6 +248,7 @@ function withE2eeDm(coreApi, getBridge, logger = console) {
 
 module.exports = {
   E2eeDmBridge,
+  E2EE_CANDIDATES,
   withE2eeDm,
   normalizeE2eeMessage,
   cookiesFromAppState,

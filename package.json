@@ -18,10 +18,9 @@
     "express-session": "^1.18.2",
     "fca-nx": "7.8.0",
     "helmet": "^8.1.0",
-    "semver": "^7.8.6"
+    "semver": "^7.8.6",
+    "whalibmob": "^5.43.3",
+    "ws": "^8.18.0"
   },
-  "devDependencies": {},
-  "optionalDependencies": {
-    "messengerlibmob": "https://github.com/Kunboruto20/messengerlibmob/archive/refs/heads/main.tar.gz"
-  }
+  "devDependencies": {}
 }

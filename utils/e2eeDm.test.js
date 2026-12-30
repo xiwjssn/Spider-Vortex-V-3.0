@@ -100,8 +100,22 @@ test('replies to an encrypted thread use the E2EE transport, others use FCA', as
   assert.strictEqual(wrapped.getCurrentUserID(), '900', 'other client methods stay bound to FCA');
 });
 
-test('the E2EE package loads in this checkout', () => {
+test('the E2EE library loads from npm or from the vendored copy', () => {
   const lib = loadE2eeLibrary();
-  assert.ok(lib, 'messengerlibmob must be installed (optional dependency)');
+  assert.ok(lib, 'messengerlibmob must be loadable (npm package or vendor/messengerlibmob)');
   assert.strictEqual(typeof lib.MessengerClient, 'function');
+  assert.ok(['messengerlibmob', '../vendor/messengerlibmob'].includes(lib.source));
+});
+
+test('the vendored copy alone is enough when npm has nothing installed', () => {
+  const path = require('node:path');
+  const utilsDir = __dirname;
+  const lib = loadE2eeLibrary(spec => {
+    if (spec === 'messengerlibmob') throw new Error('MODULE_NOT_FOUND');
+    return require(require.resolve(spec, { paths: [utilsDir] }));
+  });
+  assert.ok(lib, 'vendor fallback must work without the npm package');
+  assert.strictEqual(lib.source, '../vendor/messengerlibmob');
+  const client = new lib.MessengerClient({ cookies: 'c_user=1', engine: lib.createWhalibmobEngine() });
+  assert.strictEqual(typeof client.login, 'function');
 });

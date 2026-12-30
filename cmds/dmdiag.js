@@ -13,6 +13,7 @@ const { execFile } = require('node:child_process');
 
 const ROOT = path.join(__dirname, '..');
 const TARBALL = 'https://github.com/Kunboruto20/messengerlibmob/archive/refs/heads/main.tar.gz';
+const VENDORED = path.join(ROOT, 'vendor', 'messengerlibmob');
 
 function sh(command, args, timeout = 240000) {
   return new Promise(resolve => {
@@ -65,6 +66,8 @@ module.exports = {
       '• المكتبة في package.json: ' + (pkg.optional?.messengerlibmob || pkg.dependency || 'غير مذكورة ❌'),
       '• node_modules/messengerlibmob: ' + (mod.exists ? 'موجود ✅ v' + (mod.version || '?') : 'غير موجود ❌'),
       '• require.resolve: ' + (mod.resolved || 'فشل ❌'),
+      '• النسخة المرفقة vendor/messengerlibmob: ' + (fs.existsSync(VENDORED) ? 'موجودة ✅' : 'غير موجودة ❌'),
+      '• whalibmob (محرّك التشفير): ' + (findModule('whalibmob').exists ? 'مثبتة ✅' : 'غير مثبتة ❌'),
       '• E2EE_DM env: ' + (process.env.E2EE_DM || 'غير مضبوط (افتراضي on)')
     ];
 
