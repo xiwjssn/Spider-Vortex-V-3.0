@@ -332,8 +332,13 @@ function createBotRuntime({ config, logger }) {
                 client.setOptions?.({ listenEvents: true, autoReconnect: false, logLevel: 'error' });
                 const listener = client.listenMqtt((e, event) => {
                   if (e) {
-                    logger.warn('FCA_EVENT_ERROR', { error: describeFcaError(e), auth: isSessionAuthError(e) });
-                    if (api === client) runtime.disconnected(e.message || 'mqtt-event-error');
+                    // Serialise first: a login block arrives as an object with no
+                    // message, which used to degrade to "mqtt-event-error" and made
+                    // the runtime retry forever instead of asking for a new session.
+                    const fcaText = describeFcaError(e);
+                    const authIssue = isSessionAuthError(fcaText);
+                    logger.warn('FCA_EVENT_ERROR', { error: fcaText, auth: authIssue });
+                    if (api === client) runtime.disconnected(fcaText);
                     return;
                   }
                   if (event) {

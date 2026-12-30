@@ -293,3 +293,11 @@ test('mqtt error objects are reported with their code instead of [object Object]
   assert.strictEqual(describeFcaError(null), 'unknown');
   assert.ok(describeFcaError({ weird: true }).length > 0);
 });
+
+test('a blocked login is classified as a session problem, not a retryable dropper', () => {
+  const { describeFcaError } = require('./botRuntime');
+  const { isSessionAuthError } = require('./sessionErrors');
+  assert.strictEqual(isSessionAuthError(describeFcaError({ error: 'login_blocked' })), true);
+  assert.strictEqual(isSessionAuthError(describeFcaError({ code: 1357001, message: 'Not logged in' })), true);
+  assert.strictEqual(isSessionAuthError(describeFcaError({ code: 'ECONNRESET' })), false);
+});
