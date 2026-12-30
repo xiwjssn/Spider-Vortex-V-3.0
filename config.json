@@ -8,5 +8,6 @@
   "connection": {
     "maxBackoffMs": 60000,
     "baseBackoffMs": 2000
-  }
+  },
+  "e2ee": true
 }

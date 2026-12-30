@@ -134,11 +134,12 @@ module.exports = {
       lines.push('• ' + check.label + ': ' + (check.ok ? 'موجودة ✅' : 'ناقصة ❌'));
     }
     const e2ee = state.e2eeDm || {};
+    const lane = e2ee.lane === 'fca-nx' ? ' · محرّك fca-nx' : '';
     lines.push('', 'قناة الخاص (E2EE) الآن: ' + (e2ee.connected
-      ? 'متصلة ✅'
+      ? 'متصلة ✅' + lane
       : e2ee.available === false
         ? 'المكتبة غير مثبتة ❌'
-        : 'غير متصلة ❌' + (e2ee.lastError ? ' — ' + String(e2ee.lastError).slice(0, 80) : '')));
+        : 'غير متصلة ❌' + (e2ee.lastError ? ' — ' + String(e2ee.lastError).slice(0, 80) : '') + lane));
     const missing = results.filter(check => !check.ok).map(check => check.label);
     lines.push('');
     lines.push(missing.length

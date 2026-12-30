@@ -93,8 +93,19 @@ function createBotRuntime({ config, logger }) {
   // Optional E2EE private-chat transport. Disabled with E2EE_DM=off; silently
   // skipped when the library is absent, so groups never depend on it.
   let e2eeBridge = null;
+  let rawClient = null;
+  function describeE2ee() {
+    if (e2eeBridge) return { ...e2eeBridge.describe(), lane: 'bridge' };
+    const native = rawClient && rawClient.e2ee;
+    if (!native) return { available: false, started: false, connected: false, lane: 'fca-nx' };
+    let connected = false;
+    try {
+      connected = typeof native.isConnected === 'function' ? Boolean(native.isConnected()) : Boolean(native.connected);
+    } catch { connected = false; }
+    return { available: true, started: connected, connected, lastError: null, lane: 'fca-nx' };
+  }
   async function startE2eeDm(coreClient = null) {
-    if (String(process.env.E2EE_DM || 'on').toLowerCase() === 'off') {
+    if (String(process.env.E2EE_DM || 'off').toLowerCase() === 'off') {
       logger.info('E2EE_DM_DISABLED', { reason: 'E2EE_DM=off' });
       return;
     }
@@ -198,7 +209,7 @@ function createBotRuntime({ config, logger }) {
     stopRepeatingMessage,
     memberGuard,
     dmControl,
-    get e2eeDm() { return e2eeBridge ? e2eeBridge.describe() : { available: false, started: false, connected: false }; },
+    get e2eeDm() { return describeE2ee(); },
     async resolveUid(reference) {
       const { parseProfileReference, normalizeUid } = require('./memberGuard');
       const parsed = parseProfileReference(reference);
@@ -240,7 +251,7 @@ function createBotRuntime({ config, logger }) {
           lastFailureAt: null, lastError: null, nextRefreshAt: null, refreshing: false,
           intervalMs: 3 * 60 * 60 * 1000
         },
-        e2eeDm: e2eeBridge ? e2eeBridge.describe() : { available: false, started: false, connected: false },
+        e2eeDm: describeE2ee(),
         outboundProtection: humanWriter.getState(), botID: null, version: require('../package.json').version,
         build: require('./buildInfo').summary()
       };
@@ -347,9 +358,10 @@ function createBotRuntime({ config, logger }) {
             err ? reject(err) : resolve(value);
           }
           try {
-            login({ appState }, { listenEvents: true, autoReconnect: false, logLevel: 'error' }, (err, client) => {
+            login({ appState }, { listenEvents: true, autoReconnect: false, logLevel: 'error', e2ee: true }, (err, client) => {
               if (err) return finish(new Error('FCA login failed: ' + String(err.message || err).slice(0, 300)));
               if (!client || typeof client.listenMqtt !== 'function') return finish(new Error('FCA returned an unsupported client'));
+              rawClient = client;
               api = withE2eeDm(client, () => e2eeBridge, logger);
               try {
                 client.setOptions?.({ listenEvents: true, autoReconnect: false, logLevel: 'error' });
