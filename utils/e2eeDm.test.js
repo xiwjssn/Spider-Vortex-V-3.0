@@ -181,3 +181,19 @@ test('the bridge hands the provider to the library and survives a stalled login'
   assert.strictEqual(bridge.describe().connected, false);
   void started;
 });
+
+test('frames are counted and a socket close flips the state back to disconnected', async () => {
+  const fake = fakeLibrary();
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'e2ee-frames-'));
+  const bridge = new E2eeDmBridge({ dataDir, loader: fake.loader, logger: { info() {}, warn() {} } });
+  await bridge.start([{ key: 'c_user', value: '1' }]);
+  assert.strictEqual(bridge.describe().connected, true);
+  const frameHandler = (fake.listeners.frame || [])[0];
+  assert.strictEqual(typeof frameHandler, 'function');
+  frameHandler(Buffer.from([0x01, 0x02, 0x03]));
+  assert.strictEqual(bridge.describe().frames, 1);
+  const closeHandler = (fake.listeners.close || [])[0];
+  closeHandler(1006);
+  assert.strictEqual(bridge.describe().connected, false);
+  assert.match(bridge.describe().lastError, /انقطع/);
+});

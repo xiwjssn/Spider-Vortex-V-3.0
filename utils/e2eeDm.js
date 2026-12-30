@@ -138,7 +138,8 @@ class E2eeDmBridge {
       lastError: null,
       lastEventAt: null,
       received: 0,
-      sent: 0
+      sent: 0,
+      frames: 0
     };
     this.threads = new Set();
     this.handlers = { message: [], error: [] };
@@ -220,6 +221,34 @@ class E2eeDmBridge {
         this.state.received += 1;
         this.state.lastEventAt = new Date(this.now()).toISOString();
         this.emit('message', event);
+      });
+      this.client.on?.('close', code => {
+        this.state.connected = false;
+        this.state.started = false;
+        this.state.lastError = 'انقطع اتصال قناة الخاص (code ' + code + ')';
+        this.logger.warn?.('E2EE_DM_CLOSED', { code, frames: this.state.frames });
+        this.emit('error', new Error('E2EE socket closed: ' + code));
+      });
+      this.client.on?.('frame', frame => {
+        this.state.frames += 1;
+        if (this.state.frames > 25) return;
+        try {
+          const { decodeNodes } = require('whalibmob/lib/BinaryNode');
+          const nodes = decodeNodes(Buffer.from(frame)) || [];
+          this.logger.info?.('E2EE_FRAME', {
+            n: this.state.frames,
+            bytes: Buffer.from(frame).length,
+            tags: nodes.map(node => node && node.tag).filter(Boolean).slice(0, 6),
+            attrs: nodes.map(node => node && node.attrs && node.attrs.type).filter(Boolean).slice(0, 6)
+          });
+        } catch (error) {
+          this.logger.info?.('E2EE_FRAME_RAW', {
+            n: this.state.frames,
+            bytes: Buffer.from(frame).length,
+            hex: Buffer.from(frame).subarray(0, 24).toString('hex'),
+            error: String(error?.message || error).slice(0, 80)
+          });
+        }
       });
       this.client.on?.('error', error => {
         this.state.lastError = String(error?.message || error).slice(0, 200);
