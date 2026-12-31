@@ -466,6 +466,14 @@ function createBotRuntime({ config, logger }) {
               api = withE2eeDm(client, () => e2eeBridge, logger);
               try {
                 client.setOptions?.({ listenEvents: true, autoReconnect: false, logLevel: 'error' });
+                try {
+                  logger.info('LISTENER_MODE', {
+                    listenE2EE: typeof client.listenE2EE === 'function',
+                    e2eeConnected: (() => { try { return Boolean(client.e2ee && client.e2ee.isConnected && client.e2ee.isConnected()); } catch { return null; } })(),
+                    listenMqttIsCombined: typeof client.listenMqtt === 'function' && client.listenMqtt !== client._listenMqttRaw,
+                    rawMqttPresent: typeof client._listenMqttRaw === 'function'
+                  });
+                } catch { /* diagnostics only */ }
                 const listener = client.listenMqtt((e, event) => {
                   if (e) {
                     // Serialise first: a login block arrives as an object with no
@@ -695,8 +703,16 @@ function createBotRuntime({ config, logger }) {
       }
       const ctx = { ...event, args, commandName: rawName, startedAt: Date.now(), config, runtime, isOwner, isAdmin };
       try {
+        logger.info('COMMAND_DISPATCH', { name: cmd.name, threadID: String(event.threadID || ''), group: event.isGroup === true });
         await cmd.execute(humanWriter.wrap(api), ctx);
-        logger.command('COMMAND_OK', { name: cmd.name, senderID: sender, role: isOwner ? 'owner' : isAdmin ? 'admin' : 'user' });
+        logger.command('COMMAND_OK', {
+          name: cmd.name,
+          senderID: sender,
+          role: isOwner ? 'owner' : isAdmin ? 'admin' : 'user',
+          threadID: String(event.threadID || ''),
+          thread: event.isGroup === true ? 'group' : event.isGroup === false ? 'dm' : 'unknown',
+          e2ee: event.isE2EE === true || event.e2ee === true
+        });
       } catch (e) {
         logger.error('COMMAND_FAILED', { name: cmd.name, error: String(e.message || e).slice(0, 200) });
       }
