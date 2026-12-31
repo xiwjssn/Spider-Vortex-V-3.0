@@ -243,3 +243,37 @@ test('a Facebook-revoked session is reported instead of retried forever', async 
     fs.rmSync(dataDir, { recursive: true, force: true });
   }
 });
+
+test('the per-account login lock is respected instead of retried in a storm', async () => {
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'vortex-busy-'));
+  fs.writeFileSync(path.join(dataDir, 'appstate.json'), JSON.stringify([{ key: 'c_user', value: '61598283359032' }, { key: 'xs', value: 'x' }]));
+  const state = { logins: 0 };
+  const fcaPath = require.resolve('fca-nx');
+  const original = require.cache[fcaPath];
+  // Exactly the live wording from 2026-12-31 15:40:37.
+  require.cache[fcaPath] = {
+    id: fcaPath, filename: fcaPath, loaded: true,
+    exports: (_c, _o, cb) => { state.logins += 1; setImmediate(() => cb(new Error('A login attempt for this account is already in progress.'))); }
+  };
+  const logs = [];
+  const logger = { info: (m, d) => logs.push([m, d]), warn: (m, d) => logs.push([m, d]), error: (m, d) => logs.push([m, d]), success: (m, d) => logs.push([m, d]) };
+  const config = { botName: 'VORTEX', prefix: '*', ownerIDs: ['61597488837753'], adminIDs: [], ownerID: '61597488837753', dataDir, connection: { listenerRestartDelaysMs: [10], listenerWatchdogMs: 60000 } };
+  const runtime = createBotRuntime({ config, logger });
+  try {
+    await runtime.start().catch(() => {});
+    await assert.rejects(() => runtime.connect(), /waiting|already in progress/i);
+    const busyLog = logs.find(([m]) => m === 'FCA_LOGIN_BUSY');
+    assert.ok(busyLog, 'the lock must be logged');
+    assert.equal(busyLog[1].retryInMs, 60000);
+    // While the lock is held no further login must be attempted.
+    await assert.rejects(() => runtime.connect(), /still finishing/);
+    assert.equal(state.logins, 1, 'the library must not be called again during the lock window');
+    assert.ok(logs.some(([m]) => m === 'FCA_LOGIN_BUSY_WAIT'));
+    // A busy lock is not a session problem: the owner must not be asked for new cookies.
+    assert.equal(runtime.getState().requiresSessionUpdate, false);
+  } finally {
+    await runtime.stop();
+    if (original) require.cache[fcaPath] = original; else delete require.cache[fcaPath];
+    fs.rmSync(dataDir, { recursive: true, force: true });
+  }
+});

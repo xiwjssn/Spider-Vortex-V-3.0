@@ -237,6 +237,15 @@ function createBotRuntime({ config, logger }) {
   let listenerRestartTimer = null;
   let listenerWatchdogTimer = null;
   let lastMqttEventAt = 0;
+  // fca-nx keeps one login per account: while a login is still running every
+  // new call fails with "already in progress". Timing that login out too early
+  // (30s was not enough on this host) caused a retry storm of six useless
+  // attempts, so wait far longer and back off whenever the lock is reported.
+  const LOGIN_TIMEOUT_MS = (() => {
+    const custom = Number(config?.connection?.loginTimeoutMs);
+    return Number.isFinite(custom) && custom >= 15000 ? custom : 90000;
+  })();
+  let loginBusyUntil = 0;
   const LISTENER_RESTART_DELAYS = (() => {
     const custom = config?.connection?.listenerRestartDelaysMs;
     if (Array.isArray(custom) && custom.length && custom.every(n => Number.isFinite(n) && n >= 0)) return custom.slice();
@@ -618,6 +627,11 @@ function createBotRuntime({ config, logger }) {
     async connect() {
       if (connecting || status === 'connected') return { status, mqttStatus };
       if (requiresSessionUpdate) return { status: 'needs-attention', mqttStatus, sessionHealth, sessionMessage };
+      if (Date.now() < loginBusyUntil) {
+        const waitMs = loginBusyUntil - Date.now();
+        logger.warn('FCA_LOGIN_BUSY_WAIT', { waitMs });
+        throw new Error('The previous login attempt is still finishing; waiting ' + Math.round(waitMs / 1000) + 's before retrying.');
+      }
       if (reconnectManager && manualDisconnect) { reconnectManager.start(); manualDisconnect = false; }
       connecting = true;
       status = 'connecting';
@@ -642,7 +656,7 @@ function createBotRuntime({ config, logger }) {
         if (typeof login !== 'function') throw new Error('Installed FCA package does not expose a supported login() API');
         await new Promise((resolve, reject) => {
           let settled = false;
-          const timeout = setTimeout(() => finish(new Error('FCA login timed out')), 30000);
+          const timeout = setTimeout(() => finish(new Error('FCA login timed out after ' + Math.round(LOGIN_TIMEOUT_MS / 1000) + 's')), LOGIN_TIMEOUT_MS);
           function finish(err, value) {
             if (settled) return;
             settled = true;
@@ -665,7 +679,7 @@ function createBotRuntime({ config, logger }) {
               rawClient = client;
               api = withE2eeDm(client, () => e2eeBridge, logger);
               try {
-                client.setOptions?.({ listenEvents: true, autoReconnect: false, logLevel: 'error' });
+                client.setOptions?.({ listenEvents: true, autoReconnect: false });
                 try {
                   logger.info('LISTENER_MODE', {
                     listenE2EE: typeof client.listenE2EE === 'function',
@@ -753,6 +767,11 @@ function createBotRuntime({ config, logger }) {
         return { status };
       } catch (e) {
         mqttStatus = 'offline';
+        const failText = String(e?.message || e);
+        if (/already in progress|still finishing/i.test(failText)) {
+          loginBusyUntil = Date.now() + 60000;
+          logger.warn('FCA_LOGIN_BUSY', { retryInMs: 60000, error: failText.slice(0, 160) });
+        }
         if (isSessionAuthError(e)) {
           setSessionAttention(e);
           status = 'needs-attention';
