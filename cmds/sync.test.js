@@ -50,16 +50,28 @@ test('the command exposes an admin-only self update', () => {
   assert.ok(!sync.aliases.includes('تحديث'), 'must not clash with *reload');
 });
 
-test('a real download applies cleanly onto a fresh copy of the repo', async t => {
+test('a real download applies cleanly onto a fresh copy of a public repository', async t => {
+  // Control repo on purpose: the bot's own repository is private, so the
+  // anonymous URL cannot be used to prove the download pipeline works.
+  const control = { owner: 'octocat', name: 'Hello-World', branch: 'master' };
   let source;
   try {
     source = temp('net-');
-    await sync.syncFromGitHub({ target: source });
+    await sync.syncFromGitHub({ target: source, repo: control, token: '' });
   } catch (error) {
     t.skip('network unavailable: ' + error.message);
     return;
   }
-  const files = sync.walk(source);
-  assert.ok(files.includes('index.js'));
-  assert.ok(files.includes('utils/memberGuard.js'));
+  assert.ok(sync.walk(source).length > 0, 'the public archive must be extracted');
+});
+
+test('the bot repository itself needs a token while it stays private', async t => {
+  let error = null;
+  const target = temp('net-private-');
+  try {
+    await sync.syncFromGitHub({ target, token: '' });
+  } catch (e) { error = e; }
+  fs.rmSync(target, { recursive: true, force: true });
+  if (!error) return t.skip('the repository is public again - *مزامنة works anonymously');
+  assert.match(String(error.message), /خاص|صلاحية قراءة المحتوى/, 'the failure must name the real cause');
 });
