@@ -29,6 +29,58 @@ function describeFcaError(error) {
 }
 
 /**
+ * fca-nx stops the whole realtime (MQTT) lane — it nulls the socket, sets
+ * `_ending`, stops the scheduler and fires `account_inactive` — as soon as one
+ * HTTP request answers "Facebook blocked the login" (error 1357001) or a
+ * `stop_listen`/verification notice arrives. Group events travel on MQTT only,
+ * while encrypted DM events travel on a separate E2EE websocket, so after that
+ * moment the bot looks connected, keeps answering private chats, and silently
+ * receives nothing from groups. These are the callbacks that mean "lane dead".
+ */
+function isListenerKillError(error, text = '') {
+  if (!error || typeof error !== 'object') return /login_blocked|account_inactive|verification_required|stop_listen/i.test(String(text || error || ''));
+  const reason = String(error.reason || error.type || '');
+  if (/account_inactive|login_blocked|verification_required|stop_listen/i.test(reason)) return true;
+  const code = String(error.error || error.code || '');
+  if (/login_blocked|account_inactive|verification_required|stop_listen/i.test(code)) return true;
+  return /login_blocked|account_inactive|verification_required|stop_listen/i.test(String(text || ''));
+}
+
+/**
+ * Read fca-nx's own view of the realtime lane without trusting our cached
+ * status flag. `null` means "cannot tell", which callers must treat as alive so
+ * a half-built client never triggers a pointless restart.
+ */
+function mqttLivenessOf(client) {
+  if (!client) return { alive: false, known: true, reason: 'no-client' };
+  // The returned client is `api`; the socket and the lifecycle flags live on
+  // fca-nx's context object, reachable through the E2EE bridge.
+  let ctx = null;
+  try { ctx = client.ctx || (client.e2ee && client.e2ee.ctx) || null; } catch { ctx = null; }
+  const source = ctx || client;
+  const state = { alive: true, known: false, reason: '', socket: false };
+  try {
+    if (source._ending === true) { state.alive = false; state.known = true; state.reason = 'ending'; }
+  } catch { /* ignore */ }
+  try {
+    if (source.loggedIn === false) { state.alive = false; state.known = true; state.reason = state.reason || 'logged-out'; }
+  } catch { /* ignore */ }
+  try {
+    const socket = source.mqttClient;
+    if (socket === undefined || socket === null) {
+      // ctx is only exposed once the client finished booting, so an absent
+      // socket on an unexposed context proves nothing.
+      if (ctx) { state.alive = false; state.known = true; state.reason = state.reason || 'socket-missing'; }
+    } else {
+      state.socket = true;
+      state.socketConnected = socket.connected !== false;
+      if (state.socketConnected && state.alive) state.known = true;
+    }
+  } catch { /* ignore */ }
+  return state;
+}
+
+/**
  * fca-nx keeps one E2EE device file at a fixed path, so a new account would try
  * to reuse the previous account's registered device and fail the handshake.
  * Stamp the file with the account id from the cookies and wipe it on a change.
@@ -132,6 +184,23 @@ function createBotRuntime({ config, logger }) {
   let requiresSessionUpdate = false;
   let sessionHealth = 'unknown';
   let sessionMessage = 'Session status has not been verified yet.';
+  // Realtime-lane supervision: fca-nx can tear MQTT down without telling us
+  // (see isListenerKillError). Keep our own generation counter, a restart
+  // throttle, and a watchdog so groups never go silent unnoticed.
+  let listenerGeneration = 0;
+  let listenerRestarts = 0;
+  let listenerRestartTimer = null;
+  let listenerWatchdogTimer = null;
+  let lastMqttEventAt = 0;
+  const LISTENER_RESTART_DELAYS = (() => {
+    const custom = config?.connection?.listenerRestartDelaysMs;
+    if (Array.isArray(custom) && custom.length && custom.every(n => Number.isFinite(n) && n >= 0)) return custom.slice();
+    return [20000, 60000, 180000, 600000];
+  })();
+  const LISTENER_WATCHDOG_MS = (() => {
+    const custom = Number(config?.connection?.listenerWatchdogMs);
+    return Number.isFinite(custom) && custom >= 1000 ? custom : 45000;
+  })();
   async function initializeAppStateRefreshManager() {
     if (appStateRefreshManager) return;
     appStateRefreshManager = new AppStateRefreshManager({
@@ -304,12 +373,81 @@ function createBotRuntime({ config, logger }) {
       try{const result=api[method](...args,finish);if(result&&typeof result.then==='function')result.then(v=>finish(null,v),finish);else if(result!==undefined&&api[method].length<=args.length)finish(null,result);}catch(e){finish(e);}
     });
   }
+  /**
+   * Rebuild the whole FCA client when the realtime lane dies. Deliberately does
+   * NOT call `runtime.disconnected()`: that stops repeating jobs and marks the
+   * session as needing a new AppState, while here the AppState is fine — only
+   * the socket needs to come back. Repeat jobs keep their timer and simply skip
+   * ticks until `api` exists again.
+   */
+  function restartListener(reason, { source = 'event' } = {}) {
+    if (manualDisconnect || sessionCleared || !appStatePresent) return false;
+    if (listenerRestartTimer) return false;
+    listenerGeneration += 1;
+    try { if (rawClient && typeof rawClient.stopListening === 'function') rawClient.stopListening(() => {}); } catch { /* best effort */ }
+    rawClient = null;
+    api = null;
+    e2eeBridge = null;
+    mqttStatus = 'offline';
+    status = 'offline';
+    sessionHealth = 'disconnected';
+    sessionMessage = 'The realtime connection dropped. Reconnecting automatically; private chats keep working meanwhile.';
+    lastError = String(reason || 'mqtt-lane-dead').slice(0, 200);
+    lastDisconnect = new Date().toISOString();
+    const delay = LISTENER_RESTART_DELAYS[Math.min(listenerRestarts, LISTENER_RESTART_DELAYS.length - 1)];
+    listenerRestarts += 1;
+    logger.warn('MQTT_LISTENER_RESTART', { source, reason: lastError, attempt: listenerRestarts, delayMs: delay });
+    listenerRestartTimer = setTimeout(() => {
+      listenerRestartTimer = null;
+      Promise.resolve()
+        .then(() => runtime.connect())
+        .catch(error => {
+          logger.warn('MQTT_LISTENER_RESTART_FAILED', { error: String(error?.message || error).slice(0, 160) });
+          reconnectManager?.schedule();
+        });
+    }, delay);
+    listenerRestartTimer.unref?.();
+    return true;
+  }
+  function startListenerWatchdog() {
+    if (listenerWatchdogTimer) return;
+    listenerWatchdogTimer = setInterval(() => {
+      try {
+        if (manualDisconnect || connecting || status !== 'connected' || !rawClient) return;
+        const age = Date.now() - (lastConnect ? Date.parse(lastConnect) : Date.now());
+        if (!Number.isFinite(age) || age < 30000) return;
+        const live = mqttLivenessOf(rawClient);
+        if (live.alive) {
+          if (Date.now() - lastMqttEventAt < 600000) listenerRestarts = 0;
+          return;
+        }
+        logger.warn('MQTT_DEAD_WATCHDOG', { ...live, uptimeSinceConnectMs: age });
+        restartListener(live.reason || 'mqtt-lane-dead', { source: 'watchdog' });
+      } catch { /* never let supervision crash the runtime */ }
+    }, LISTENER_WATCHDOG_MS);
+    listenerWatchdogTimer.unref?.();
+  }
+  function stopListenerWatchdog() {
+    if (listenerWatchdogTimer) { clearInterval(listenerWatchdogTimer); listenerWatchdogTimer = null; }
+    if (listenerRestartTimer) { clearTimeout(listenerRestartTimer); listenerRestartTimer = null; }
+  }
   const runtime = {
     startRepeatingMessage,
     stopRepeatingMessage,
     memberGuard,
     dmControl,
     get e2eeDm() { return describeE2ee(); },
+    get listenerHealth() {
+      const live = mqttLivenessOf(rawClient);
+      return {
+        alive: live.alive,
+        known: !!live.known,
+        reason: live.reason || '',
+        restarts: listenerRestarts,
+        restartPending: !!listenerRestartTimer,
+        lastEventAt: lastMqttEventAt ? new Date(lastMqttEventAt).toISOString() : null
+      };
+    },
     async resolveUid(reference) {
       const { parseProfileReference, normalizeUid } = require('./memberGuard');
       const parsed = parseProfileReference(reference);
@@ -352,6 +490,7 @@ function createBotRuntime({ config, logger }) {
           intervalMs: 3 * 60 * 60 * 1000
         },
         e2eeDm: describeE2ee(),
+        listenerHealth: runtime.listenerHealth,
         outboundProtection: humanWriter.getState(), botID: null, version: require('../package.json').version,
         build: require('./buildInfo').summary()
       };
@@ -474,18 +613,26 @@ function createBotRuntime({ config, logger }) {
                     rawMqttPresent: typeof client._listenMqttRaw === 'function'
                   });
                 } catch { /* diagnostics only */ }
+                const generation = ++listenerGeneration;
                 const listener = client.listenMqtt((e, event) => {
+                  if (generation !== listenerGeneration) return;
                   if (e) {
                     // Serialise first: a login block arrives as an object with no
                     // message, which used to degrade to "mqtt-event-error" and made
                     // the runtime retry forever instead of asking for a new session.
                     const fcaText = describeFcaError(e);
                     const authIssue = isSessionAuthError(fcaText);
-                    logger.warn('FCA_EVENT_ERROR', { error: fcaText, auth: authIssue });
-                    if (api === client) runtime.disconnected(fcaText);
+                    const laneDead = isListenerKillError(e, fcaText);
+                    logger.warn('FCA_EVENT_ERROR', { error: fcaText, auth: authIssue, laneDead });
+                    // `api` is the E2EE wrapper, never the raw client, so the old
+                    // `api === client` guard could never fire: the realtime lane
+                    // died and nobody noticed. Supervise by generation instead.
+                    if (laneDead) { restartListener(fcaText, { source: 'event' }); return; }
+                    if (rawClient === client) runtime.disconnected(fcaText);
                     return;
                   }
                   if (event) {
+                    lastMqttEventAt = Date.now();
                     mqttStatus = 'connected';
                     try { event.__receivedAt = Date.now(); } catch {}
                     runtime.handleEvent(event).catch(x => logger.error('EVENT_HANDLER_FAILED', { error: String(x.message || x).slice(0, 200) }));
@@ -493,20 +640,24 @@ function createBotRuntime({ config, logger }) {
                 });
                 if (listener?.on) {
                   listener.on('error', e => {
+                    if (generation !== listenerGeneration) return;
                     mqttStatus = 'error';
                     logger.warn('MQTT_ERROR', { error: isSessionAuthError(e) ? 'authentication-or-checkpoint-error' : String(e.message || e).slice(0, 200) });
-                    if (api === client) runtime.disconnected(e.message || 'mqtt-listener-error');
+                    if (rawClient === client) runtime.disconnected(e.message || 'mqtt-listener-error');
                   });
                   listener.on('close', () => {
+                    if (generation !== listenerGeneration) return;
                     mqttStatus = 'offline';
-                    if (api === client) runtime.disconnected('mqtt-close');
+                    if (rawClient === client) runtime.disconnected('mqtt-close');
                   });
                   listener.on('end', () => {
+                    if (generation !== listenerGeneration) return;
                     mqttStatus = 'offline';
-                    if (api === client) runtime.disconnected('mqtt-end');
+                    if (rawClient === client) runtime.disconnected('mqtt-end');
                   });
                 }
                 mqttStatus = 'connected';
+                lastMqttEventAt = Date.now();
               } catch (e) { return finish(e); }
               status = 'connected';
               sessionHealth = 'healthy';
@@ -720,6 +871,9 @@ function createBotRuntime({ config, logger }) {
     async disconnect() {
       stopAllRepeatingMessages('manual-disconnect');
       manualDisconnect = true;
+      stopListenerWatchdog();
+      listenerGeneration += 1;
+      rawClient = null;
       reconnectManager?.stop();
       if (api && typeof api.logout === 'function') {
         try { await api.logout(); } catch (e) { logger.warn('FCA_LOGOUT_FAILED', { error: e.message }); }
@@ -765,6 +919,7 @@ function createBotRuntime({ config, logger }) {
     },
     async stop() {
       stopAllRepeatingMessages('runtime-stop');
+      stopListenerWatchdog();
       appStateRefreshManager?.stop();
       await runtime.disconnect();
     },
@@ -785,6 +940,7 @@ function createBotRuntime({ config, logger }) {
       });
       reconnectManager.start();
       manualDisconnect = false;
+      startListenerWatchdog();
       try { await runtime.connect(); } catch { if (appStatePresent && !sessionCleared && !requiresSessionUpdate) reconnectManager.schedule(); }
     },
     async listPrivateConversations() {
@@ -973,4 +1129,7 @@ function createBotRuntime({ config, logger }) {
   };
   return runtime;
 }
-module.exports = { createBotRuntime, describeFcaError, accountIdFromAppState, resetE2eeDeviceOnAccountChange, isFatalRepeatSuppression, repeatTick };
+module.exports = {
+  createBotRuntime, describeFcaError, accountIdFromAppState, resetE2eeDeviceOnAccountChange,
+  isFatalRepeatSuppression, repeatTick, isListenerKillError, mqttLivenessOf
+};

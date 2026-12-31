@@ -1,0 +1,185 @@
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+
+const {
+  createBotRuntime, describeFcaError, isListenerKillError, mqttLivenessOf
+} = require('./botRuntime');
+
+/**
+ * Live evidence this suite locks down: after a "Facebook blocked the login"
+ * (1357001) answer on one HTTP request, fca-nx calls the listener with
+ * {type:'account_inactive', reason:'login_blocked', error:'login_blocked'},
+ * nulls ctx.mqttClient, sets ctx._ending and stops its scheduler.
+ * Group events ride MQTT only, encrypted DMs ride a separate websocket, so the
+ * bot used to keep answering DMs forever while groups went silent.
+ */
+test('recognises the exact payload that used to kill the realtime lane silently', () => {
+  const payload = { type: 'account_inactive', reason: 'login_blocked', error: 'login_blocked' };
+  assert.equal(describeFcaError(payload), 'code=login_blocked');
+  assert.equal(isListenerKillError(payload, describeFcaError(payload)), true);
+  assert.equal(isListenerKillError({ type: 'stop_listen', error: 'Max reconnect attempts exceeded' }), true);
+  assert.equal(isListenerKillError({ reason: 'verification_required', error: 'checkpoint' }), true);
+  assert.equal(isListenerKillError('code=login_blocked', 'code=login_blocked'), true);
+});
+
+test('ordinary transient failures are not treated as a dead lane', () => {
+  assert.equal(isListenerKillError({ message: 'socket hang up' }, 'socket hang up'), false);
+  assert.equal(isListenerKillError(new Error('ECONNRESET'), 'ECONNRESET'), false);
+  assert.equal(isListenerKillError(null, ''), false);
+});
+
+test('liveness probe reads fca-nx context instead of our cached status flag', () => {
+  assert.deepEqual(mqttLivenessOf(null).alive, false);
+
+  const healthy = { e2ee: { ctx: { loggedIn: true, mqttClient: { connected: true } } } };
+  const live = mqttLivenessOf(healthy);
+  assert.equal(live.alive, true);
+  assert.equal(live.known, true);
+  assert.equal(live.socketConnected, true);
+
+  const killed = { e2ee: { ctx: { loggedIn: false, _ending: true } } };
+  const dead = mqttLivenessOf(killed);
+  assert.equal(dead.alive, false);
+  assert.equal(dead.reason, 'ending');
+
+  const socketGone = { e2ee: { ctx: { loggedIn: true, mqttClient: undefined } } };
+  const missing = mqttLivenessOf(socketGone);
+  assert.equal(missing.alive, false);
+  assert.equal(missing.reason, 'socket-missing');
+
+  // Booting client: the context is not exposed yet, so never call it dead.
+  const booting = { listenMqtt() {} };
+  assert.equal(mqttLivenessOf(booting).alive, true);
+  assert.equal(mqttLivenessOf(booting).known, false);
+});
+
+// ---------------------------------------------------------------------------
+// Functional test: a stubbed fca-nx that reproduces the silent LANE death.
+// ---------------------------------------------------------------------------
+
+function makeStubFca(state) {
+  let listenerCallback = null;
+  const client = {
+    e2ee: { ctx: { loggedIn: true, _ending: false, mqttClient: { connected: true } }, isConnected: () => true },
+    listenMqtt(callback) {
+      listenerCallback = callback;
+      return { on() {}, stopListening(cb) { if (cb) cb([]); } };
+    },
+    stopListening(cb) { if (cb) cb([]); },
+    getCurrentUserID: cb => cb && cb(null, '61597488837753'),
+    setOptions() {}
+  };
+  function login(_credentials, _options, callback) {
+    state.logins += 1;
+    setImmediate(() => callback(null, client));
+  }
+  state.kill = () => {
+    client.e2ee.ctx.loggedIn = false;
+    client.e2ee.ctx._ending = true;
+    client.e2ee.ctx.mqttClient = undefined;
+    listenerCallback({ type: 'account_inactive', reason: 'login_blocked', error: 'login_blocked' }, null);
+  };
+  state.deliver = event => listenerCallback(null, event);
+  return login;
+}
+
+test('a killed realtime lane is rebuilt automatically and repeating jobs survive', async () => {
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'vortex-lane-'));
+  fs.writeFileSync(path.join(dataDir, 'appstate.json'), JSON.stringify([{ key: 'c_user', value: '61597488837753' }]));
+  const state = { logins: 0 };
+  const fcaPath = require.resolve('fca-nx');
+  const original = require.cache[fcaPath];
+  require.cache[fcaPath] = { id: fcaPath, filename: fcaPath, loaded: true, exports: makeStubFca(state) };
+
+  const logs = [];
+  const logger = {
+    info: (m, d) => logs.push([m, d]), warn: (m, d) => logs.push([m, d]),
+    error: (m, d) => logs.push([m, d]), success: (m, d) => logs.push([m, d])
+  };
+  const config = {
+    botName: 'VORTEX', prefix: '*', ownerIDs: ['61597488837753'], adminIDs: [], ownerID: '61597488837753',
+    dataDir, connection: { listenerRestartDelaysMs: [10], listenerWatchdogMs: 60000 }
+  };
+
+  const runtime = createBotRuntime({ config, logger });
+  try {
+    await runtime.start();
+    const first = runtime.getState();
+    assert.equal(first.connected, true);
+    assert.equal(first.listenerHealth.alive, true);
+
+    // A repeating job that must survive the lane death untouched.
+    assert.deepEqual(runtime.startRepeatingMessage({
+      threadID: '1234567890', senderID: '61597488837753',
+      messages: ['اختبار'], intervalMs: 15000
+    }), { started: true });
+
+    state.kill();
+    await new Promise(r => setTimeout(r, 5));
+    const killed = runtime.getState();
+    assert.equal(killed.connected, false, 'lane death must not keep reporting connected');
+    assert.equal(killed.requiresSessionUpdate, false, 'a lane death must not demand a new AppState');
+    assert.ok(logs.some(([m]) => m === 'FCA_EVENT_ERROR'));
+    assert.ok(logs.some(([m]) => m === 'MQTT_LISTENER_RESTART'));
+    assert.equal(runtime.getState().listenerHealth.restartPending, true);
+
+    await new Promise(r => setTimeout(r, 60));
+    assert.ok(state.logins >= 2, 'the client must be logged in again');
+    assert.equal(runtime.getState().connected, true, 'groups must come back without a manual restart');
+
+    // The job was never cancelled: it is still registered and still stoppable
+    // by the owner only, exactly as the repeat contract requires.
+    assert.equal(runtime.stopRepeatingMessage('1234567890').stopped, true, 'the repeat job must survive the recovery');
+  } finally {
+    runtime.stopRepeatingMessage('1234567890');
+    await runtime.stop();
+    if (original) require.cache[fcaPath] = original; else delete require.cache[fcaPath];
+    fs.rmSync(dataDir, { recursive: true, force: true });
+  }
+});
+
+test('a watchdog restart is skipped while a fresh connection is still settling', async () => {
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'vortex-lane2-'));
+  fs.writeFileSync(path.join(dataDir, 'appstate.json'), JSON.stringify([{ key: 'c_user', value: '61597488837753' }]));
+  const state = { logins: 0 };
+  const fcaPath = require.resolve('fca-nx');
+  const original = require.cache[fcaPath];
+  require.cache[fcaPath] = { id: fcaPath, filename: fcaPath, loaded: true, exports: makeStubFca(state) };
+  const logs = [];
+  const logger = { info: (m, d) => logs.push([m, d]), warn: (m, d) => logs.push([m, d]), error: (m, d) => logs.push([m, d]), success: (m, d) => logs.push([m, d]) };
+  const config = {
+    botName: 'VORTEX', prefix: '*', ownerIDs: ['61597488837753'], adminIDs: [], ownerID: '61597488837753',
+    dataDir, connection: { listenerRestartDelaysMs: [10], listenerWatchdogMs: 1000 }
+  };
+  const runtime = createBotRuntime({ config, logger });
+  try {
+    await runtime.start();
+    // Simulate the 30s grace window: the watchdog must not thrash a new client.
+    const health = runtime.listenerHealth;
+    assert.equal(health.alive, true);
+    assert.equal(health.restarts, 0);
+    assert.equal(logs.some(([m]) => m === 'MQTT_DEAD_WATCHDOG'), false);
+  } finally {
+    await runtime.stop();
+    if (original) require.cache[fcaPath] = original; else delete require.cache[fcaPath];
+    fs.rmSync(dataDir, { recursive: true, force: true });
+  }
+});
+
+test('lane recovery never cancels repeating jobs and never asks for a new session', () => {
+  const source = fs.readFileSync(path.join(__dirname, 'botRuntime.js'), 'utf8');
+  const start = source.indexOf('function restartListener(');
+  const end = source.indexOf('function startListenerWatchdog(');
+  assert.ok(start > 0 && end > start);
+  const body = source.slice(start, end);
+  assert.equal(/stopAllRepeatingMessages/.test(body), false, 'restartListener must not stop repeat jobs');
+  assert.equal(/runtime\.disconnected/.test(body), false, 'restartListener must not mark the session as expired');
+  assert.equal(/setSessionAttention/.test(body), false);
+  assert.equal(/APPSTATE_SESSION_REMOVED/.test(body), false);
+  // And the supervisor must actually be wired into start/stop.
+  assert.equal(/startListenerWatchdog\(\);/.test(source), true);
+  assert.equal(/stopListenerWatchdog\(\);/.test(source), true);
+});
