@@ -183,3 +183,20 @@ test('lane recovery never cancels repeating jobs and never asks for a new sessio
   assert.equal(/startListenerWatchdog\(\);/.test(source), true);
   assert.equal(/stopListenerWatchdog\(\);/.test(source), true);
 });
+
+test('fca-nx warnings reach our log so the next lane death is explainable', () => {
+  const { installFcaLogBridge } = require('./botRuntime');
+  const captured = [];
+  const logger = { info() {}, warn: (m, d) => captured.push([m, d]), error() {}, success() {} };
+  assert.equal(installFcaLogBridge(logger), true);
+  const bridged = require(path.join(path.dirname(require.resolve('fca-nx')), 'func', 'logger.js'));
+  assert.equal(typeof bridged, 'function');
+  bridged('auth change -> login_blocked: Facebook blocked the login', 'error');
+  const hit = captured.find(([m]) => m === 'FCA_NX_LOG');
+  assert.ok(hit, 'error level must be forwarded');
+  assert.equal(hit[1].level, 'error');
+  assert.match(hit[1].message, /login_blocked/);
+  const before = captured.length;
+  bridged('something routine', 'info');
+  assert.equal(captured.length, before, 'routine info lines must not flood the dashboard log');
+});

@@ -81,6 +81,40 @@ function mqttLivenessOf(client) {
 }
 
 /**
+ * fca-nx reports the exact reason of a lane death only through its own logger,
+ * which writes straight to stderr and never reaches the dashboard. Wrap that
+ * module before the library loads so warnings/errors show up in /api/logs.
+ */
+let fcaLogSink = null;
+function installFcaLogBridge(logger) {
+  // Re-target on every call: tests and restarts may hand over a new logger.
+  fcaLogSink = logger && typeof logger.warn === 'function' ? logger : fcaLogSink;
+  try {
+    // fca-nx restricts its "exports" map to the package root, so resolve the
+    // logger file through the installed index path instead of a subpath.
+    const packageIndex = require.resolve('fca-nx');
+    const target = path.join(path.dirname(packageIndex), 'func', 'logger.js');
+    const cached = require.cache[target];
+    if (cached && cached.exports && cached.exports.__vortexBridge) return true;
+    const original = require(target);
+    if (typeof original !== 'function') return false;
+    if (original.__vortexBridge) return true;
+    const bridged = (text, type = 'info') => {
+      try {
+        if ((type === 'error' || type === 'warn') && fcaLogSink) {
+          fcaLogSink.warn('FCA_NX_LOG', { level: type, message: String(text ?? '').slice(0, 300) });
+        }
+      } catch { /* diagnostics only */ }
+      try { return original(text, type); } catch { /* never break logging */ }
+    };
+    bridged.setQuiet = original.setQuiet;
+    bridged.__vortexBridge = true;
+    require.cache[target] = { id: target, filename: target, loaded: true, exports: bridged, children: [], paths: [] };
+    return true;
+  } catch { return false; }
+}
+
+/**
  * fca-nx keeps one E2EE device file at a fixed path, so a new account would try
  * to reuse the previous account's registered device and fail the handshake.
  * Stamp the file with the account id from the cookies and wipe it on a change.
@@ -165,6 +199,7 @@ async function repeatTick({ job, key, send, isConnected, logger = console }) {
 }
 
 function createBotRuntime({ config, logger }) {
+  installFcaLogBridge(logger);
   const cmdsDir = path.join(__dirname, '..', 'cmds');
   let loaded = loadCommands(cmdsDir, logger);
   let api = null;
@@ -1131,5 +1166,5 @@ function createBotRuntime({ config, logger }) {
 }
 module.exports = {
   createBotRuntime, describeFcaError, accountIdFromAppState, resetE2eeDeviceOnAccountChange,
-  isFatalRepeatSuppression, repeatTick, isListenerKillError, mqttLivenessOf
+  isFatalRepeatSuppression, repeatTick, isListenerKillError, mqttLivenessOf, installFcaLogBridge
 };
