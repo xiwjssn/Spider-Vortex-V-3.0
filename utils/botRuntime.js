@@ -13,6 +13,7 @@ const { validateMessengerThreadID, sendMessengerPayload } = require('./messenger
 const { MemberGuard } = require('./memberGuard');
 const { DmControl, mergePrivateThreads, isPrivateThread, handleDmControl } = require('./dmControl');
 const { E2eeDmBridge, withE2eeDm } = require('./e2eeDm');
+const { fingerprintAppState, looksLikeSessionRejection, isConclusiveRejection } = require('./sessionAudit');
 
 // FCA hands back plain objects for MQTT failures, which stringify to
 // "[object Object]" and hide the real reason. Keep the useful fields.
@@ -86,6 +87,13 @@ function mqttLivenessOf(client) {
  * module before the library loads so warnings/errors show up in /api/logs.
  */
 let fcaLogSink = null;
+let lastSessionRejection = null;
+let sessionRejectionInFlight = null;
+function noteSessionRejection(message) {
+  const record = { at: new Date().toISOString(), message: String(message || '').slice(0, 300), conclusive: isConclusiveRejection(message) };
+  lastSessionRejection = record;
+  if (record.conclusive) sessionRejectionInFlight = record;
+}
 function installFcaLogBridge(logger) {
   // Re-target on every call: tests and restarts may hand over a new logger.
   fcaLogSink = logger && typeof logger.warn === 'function' ? logger : fcaLogSink;
@@ -101,8 +109,10 @@ function installFcaLogBridge(logger) {
     if (original.__vortexBridge) return true;
     const bridged = (text, type = 'info') => {
       try {
+        const message = String(text ?? '').slice(0, 300);
+        if (looksLikeSessionRejection(message)) noteSessionRejection(message);
         if ((type === 'error' || type === 'warn') && fcaLogSink) {
-          fcaLogSink.warn('FCA_NX_LOG', { level: type, message: String(text ?? '').slice(0, 300) });
+          fcaLogSink.warn('FCA_NX_LOG', { level: type, message });
         }
       } catch { /* diagnostics only */ }
       try { return original(text, type); } catch { /* never break logging */ }
@@ -416,7 +426,7 @@ function createBotRuntime({ config, logger }) {
    * ticks until `api` exists again.
    */
   function restartListener(reason, { source = 'event' } = {}) {
-    if (manualDisconnect || sessionCleared || !appStatePresent) return false;
+    if (manualDisconnect || sessionCleared || !appStatePresent || requiresSessionUpdate) return false;
     if (listenerRestartTimer) return false;
     listenerGeneration += 1;
     try { if (rawClient && typeof rawClient.stopListening === 'function') rawClient.stopListening(() => {}); } catch { /* best effort */ }
@@ -526,6 +536,14 @@ function createBotRuntime({ config, logger }) {
         },
         e2eeDm: describeE2ee(),
         listenerHealth: runtime.listenerHealth,
+        sessionAudit: (() => {
+          const shape = fingerprintAppState(appState || []);
+          return {
+            cookies: shape.cookies, userId: shape.userId, hasXs: shape.hasXs, hasCUser: shape.hasCUser,
+            sessionDaysLeft: shape.sessionDaysLeft, missing: shape.missing,
+            lastRejection: lastSessionRejection
+          };
+        })(),
         outboundProtection: humanWriter.getState(), botID: null, version: require('../package.json').version,
         build: require('./buildInfo').summary()
       };
@@ -633,6 +651,14 @@ function createBotRuntime({ config, logger }) {
           }
           try {
             try { resetE2eeDeviceOnAccountChange(appState, { logger }); } catch { /* never block login */ }
+            const presented = fingerprintAppState(appState);
+            sessionRejectionInFlight = null;
+            logger.info('SESSION_PRESENTED', {
+              cookies: presented.cookies, userId: presented.userId, hasXs: presented.hasXs,
+              hasCUser: presented.hasCUser, hasDatr: presented.hasDatr,
+              sessionDaysLeft: presented.sessionDaysLeft, earliestExpiryDays: presented.earliestExpiryDays,
+              missing: presented.missing
+            });
             login({ appState }, { listenEvents: true, autoReconnect: false, logLevel: 'error', e2ee: true }, (err, client) => {
               if (err) return finish(new Error('FCA login failed: ' + String(err.message || err).slice(0, 300)));
               if (!client || typeof client.listenMqtt !== 'function') return finish(new Error('FCA returned an unsupported client'));
@@ -694,6 +720,23 @@ function createBotRuntime({ config, logger }) {
                 mqttStatus = 'connected';
                 lastMqttEventAt = Date.now();
               } catch (e) { return finish(e); }
+              // fca-nx still "logs in" with a revoked AppState (it falls back to
+              // the cookie uid), so the only reliable evidence is its own report
+              // that Facebook served a logged-out page. Stop pretending otherwise
+              // and stop re-submitting a dead session on a timer.
+              const rejection = sessionRejectionInFlight;
+              if (rejection) {
+                logger.warn('SESSION_REJECTED_BY_FACEBOOK', {
+                  presentedCookieCount: presented.cookies, userId: presented.userId,
+                  hasXs: presented.hasXs, sessionDaysLeft: presented.sessionDaysLeft,
+                  detail: rejection.message, detectedAt: rejection.at
+                });
+                setSessionAttention('facebook-rejected-session');
+                status = 'needs-attention';
+                mqttStatus = 'offline';
+                finish(null, client);
+                return;
+              }
               status = 'connected';
               sessionHealth = 'healthy';
               sessionMessage = 'The FCA session is connected. Facebook presence may still be controlled by Facebook.';
@@ -1166,5 +1209,5 @@ function createBotRuntime({ config, logger }) {
 }
 module.exports = {
   createBotRuntime, describeFcaError, accountIdFromAppState, resetE2eeDeviceOnAccountChange,
-  isFatalRepeatSuppression, repeatTick, isListenerKillError, mqttLivenessOf, installFcaLogBridge
+  isFatalRepeatSuppression, repeatTick, isListenerKillError, mqttLivenessOf, installFcaLogBridge, noteSessionRejection
 };

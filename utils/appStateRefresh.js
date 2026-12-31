@@ -2,6 +2,7 @@ const fs = require('node:fs/promises');
 const path = require('node:path');
 const { validateAppState } = require('./appState');
 const { atomicWrite } = require('./atomicFile');
+const { fingerprintAppState } = require('./sessionAudit');
 
 const DEFAULT_INTERVAL_MS = 3 * 60 * 60 * 1000;
 
@@ -88,10 +89,20 @@ class AppStateRefreshManager {
         throw new Error('The connected FCA client does not expose getAppState(); session state cannot be exported safely.');
       }
       const refreshed = validateAppState(await api.getAppState());
+      // Never overwrite a working session with a jar that lost c_user/xs: that
+      // single write would make every later restart look like "cookies died".
+      const shape = fingerprintAppState(refreshed);
+      if (!shape.usable) {
+        throw new Error('Refreshed AppState is missing ' + shape.missing.join('/') + '; keeping the previous session file.');
+      }
       await fs.mkdir(this.dataDir, { recursive: true, mode: 0o700 });
+      try { await fs.copyFile(this.appStateFile, this.appStateFile + '.bak'); } catch { /* first run */ }
       await atomicWrite(this.appStateFile, JSON.stringify(refreshed), 0o600);
       this.setAppState(refreshed);
       this.stats.successCount += 1;
+      this.logger.info('APPSTATE_REFRESH_SAVED', {
+        cookies: shape.cookies, userId: shape.userId, sessionDaysLeft: shape.sessionDaysLeft, manual
+      });
       this.stats.lastSuccessAt = new Date().toISOString();
       this.stats.lastError = null;
       this.logger.info('APPSTATE_REFRESH_SUCCEEDED', { manual, count: this.stats.successCount });

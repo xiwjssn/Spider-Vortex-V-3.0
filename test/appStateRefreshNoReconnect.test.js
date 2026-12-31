@@ -30,7 +30,12 @@ test('refresh while offline fails without connecting or restarting the runtime',
 
 test('refresh exports and persists AppState from the existing client without replacing it', async () => {
   const dataDir = await fs.mkdtemp(path.join(os.tmpdir(), 'vortex-refresh-connected-'));
-  const expected = [{ key: 'c_user', value: 'example-session-value' }];
+  // A real cookie jar always carries both c_user and xs; the manager refuses to
+  // persist a jar that lost them (see utils/sessionAudit.test.js).
+  const expected = [
+    { key: 'c_user', value: 'example-session-value' },
+    { key: 'xs', value: 'example-xs-value', expires: Math.floor(Date.now() / 1000) + 86400 * 30 }
+  ];
   const client = { getAppState: async () => expected };
   let setValue;
   let ensureConnectedCalls = 0;

@@ -200,3 +200,46 @@ test('fca-nx warnings reach our log so the next lane death is explainable', () =
   bridged('something routine', 'info');
   assert.equal(captured.length, before, 'routine info lines must not flood the dashboard log');
 });
+
+test('a Facebook-revoked session is reported instead of retried forever', async () => {
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'vortex-lane3-'));
+  fs.writeFileSync(path.join(dataDir, 'appstate.json'), JSON.stringify([{ key: 'c_user', value: '61598283359032' }, { key: 'xs', value: 'x' }]));
+  const state = { logins: 0 };
+  const bridgedLogger = () => require(path.join(path.dirname(require.resolve('fca-nx')), 'func', 'logger.js'));
+  let listenerCallback = null;
+  const client = {
+    e2ee: { ctx: { loggedIn: true, _ending: false, mqttClient: { connected: true } }, isConnected: () => true },
+    listenMqtt(cb) { listenerCallback = cb; return { on() {}, stopListening(c) { if (c) c([]); } }; },
+    stopListening(c) { if (c) c([]); },
+    setOptions() {}
+  };
+  function login(_c, _o, callback) {
+    state.logins += 1;
+    // Exactly what fca-nx writes before "succeeding" with a revoked AppState.
+    bridgedLogger()('Facebook response shows invalid USER_ID (0 or empty), session is dead!', 'warn');
+    setImmediate(() => callback(null, client));
+  }
+  const fcaPath = require.resolve('fca-nx');
+  const original = require.cache[fcaPath];
+  require.cache[fcaPath] = { id: fcaPath, filename: fcaPath, loaded: true, exports: login };
+  const logs = [];
+  const logger = { info: (m, d) => logs.push([m, d]), warn: (m, d) => logs.push([m, d]), error: (m, d) => logs.push([m, d]), success: (m, d) => logs.push([m, d]) };
+  const config = { botName: 'VORTEX', prefix: '*', ownerIDs: ['61597488837753'], adminIDs: [], ownerID: '61597488837753', dataDir, connection: { listenerRestartDelaysMs: [10], listenerWatchdogMs: 60000 } };
+  const runtime = createBotRuntime({ config, logger });
+  try {
+    await runtime.start();
+    const state2 = runtime.getState();
+    assert.equal(state2.requiresSessionUpdate, true, 'the owner must be asked for a new AppState');
+    assert.equal(state2.status, 'needs-attention');
+    assert.equal(state2.sessionAudit.lastRejection.conclusive, true);
+    assert.equal(state2.sessionAudit.hasXs, true);
+    assert.ok(logs.some(([m]) => m === 'SESSION_REJECTED_BY_FACEBOOK'));
+    assert.equal(logs.some(([m]) => m === 'MQTT_LISTENER_RESTART'), false, 'a revoked session must not be retried on a timer');
+    assert.equal(runtime.listenerHealth.restartPending, false);
+    assert.equal(state.logins, 1);
+  } finally {
+    await runtime.stop();
+    if (original) require.cache[fcaPath] = original; else delete require.cache[fcaPath];
+    fs.rmSync(dataDir, { recursive: true, force: true });
+  }
+});
